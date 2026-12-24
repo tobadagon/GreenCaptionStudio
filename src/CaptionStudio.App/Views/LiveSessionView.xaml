@@ -1,0 +1,526 @@
+<UserControl x:Class="CaptionStudio.App.Views.LiveSessionView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CaptionStudio.App.Views">
+    <UserControl.Resources>
+        <!-- DarkTheme has no implicit RadioButton style. Define the local base
+             first so BasedOn can retain it without an undefined resource. -->
+        <Style TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusOutline}" />
+        </Style>
+
+        <!-- Keep the language choices readable on the dark surface. The
+             template draws both the selected dot and the keyboard-focus ring
+             with theme brushes instead of the light system colours. -->
+        <Style x:Key="LanguageRadioButton" TargetType="RadioButton"
+               BasedOn="{StaticResource {x:Type RadioButton}}">
+            <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusOutline}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Root"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="2"
+                                CornerRadius="4"
+                                Padding="4,2"
+                                SnapsToDevicePixels="True">
+                            <StackPanel Orientation="Horizontal">
+                                <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                    <Ellipse x:Name="Outer"
+                                             Stroke="{StaticResource Brush.TextSecondary}"
+                                             StrokeThickness="1.5" />
+                                    <Ellipse x:Name="Selected"
+                                             Margin="3"
+                                             Fill="{StaticResource Brush.AccentHover}"
+                                             Visibility="Collapsed" />
+                                </Grid>
+                                <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Outer" Property="Stroke" Value="{StaticResource Brush.AccentHover}" />
+                                <Setter TargetName="Selected" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{StaticResource Brush.BorderStrong}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{StaticResource Brush.AccentHover}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource Brush.AccentHover}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource Brush.AccentHover}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Conversation entry: a 4 px language bar on the left, then a small
+             muted language/time line, the original sentence, its translation
+             (larger and semibold), the error that replaced the translation or
+             "Translating…" while neither has arrived. All text wraps. The
+             label names the language, so the bar colour is never alone. -->
+        <DataTemplate x:Key="ConversationEntryTemplate">
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="4" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Rectangle Grid.Column="0" Width="4" RadiusX="2" RadiusY="2">
+                    <Rectangle.Style>
+                        <Style TargetType="Rectangle">
+                            <Setter Property="Fill" Value="{StaticResource Brush.Accent}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Language}" Value="Spanish">
+                                    <Setter Property="Fill" Value="{StaticResource Brush.Success}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Rectangle.Style>
+                </Rectangle>
+
+                <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                    <!-- Language · time, then the two copy buttons. The row has a
+                         fixed MinHeight so the text below never moves when the
+                         "Copy translation" button appears with the translation. -->
+                    <StackPanel Orientation="Horizontal" MinHeight="22" Margin="0,0,0,2">
+                        <TextBlock Style="{StaticResource MutedText}" VerticalAlignment="Center">
+                            <Run Text="{Binding LanguageLabel, Mode=OneWay}" />
+                            <Run Text=" · " />
+                            <Run Text="{Binding TimeText, Mode=OneWay}" />
+                        </TextBlock>
+                        <Button Content="Copy"
+                                AutomationProperties.Name="Copy original"
+                                Command="{Binding DataContext.Conversation.CopyOriginalCommand,
+                                          RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                CommandParameter="{Binding}"
+                                VerticalAlignment="Center"
+                                Margin="8,0,0,0"
+                                FontSize="11"
+                                Padding="8,1" />
+                        <Button Content="Copy translation"
+                                Command="{Binding DataContext.Conversation.CopyTranslationCommand,
+                                          RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                CommandParameter="{Binding}"
+                                VerticalAlignment="Center"
+                                Margin="4,0,0,0"
+                                FontSize="11"
+                                Padding="8,1">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Translation}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- The original stays visible while ShowOriginal is on, and
+                         also while the entry has no translation yet (waiting or
+                         failed), so no words are ever lost. -->
+                    <TextBlock TextWrapping="Wrap"
+                               FontSize="{Binding DataContext.Conversation.TextSize,
+                                         RelativeSource={RelativeSource AncestorType=UserControl}}">
+                        <Run Text="{Binding Original, Mode=OneWay}"/><Run Text="{Binding LiveTextPart, Mode=OneWay}"
+                                                                           FontStyle="Italic"
+                                                                           Foreground="{StaticResource Brush.TextSecondary}" />
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource BodyText}">
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding DataContext.Conversation.ShowOriginal,
+                                                         RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       Value="False" />
+                                            <Condition Binding="{Binding IsWaiting}" Value="False" />
+                                            <Condition Binding="{Binding Error}" Value="{x:Null}" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <TextBlock TextWrapping="Wrap"
+                               FontWeight="SemiBold"
+                               Margin="0,2,0,0"
+                               FontSize="{Binding DataContext.Conversation.TranslationTextSize,
+                                         RelativeSource={RelativeSource AncestorType=UserControl}}">
+                        <Run Text="{Binding Translation, Mode=OneWay}"/><Run Text="{Binding LiveTranslationPart, Mode=OneWay}" />
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource BodyText}">
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Translation}" Value="{x:Null}" />
+                                            <Condition Binding="{Binding LiveTranslationPart}" Value="" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <TextBlock Text="{Binding Error, Mode=OneWay}"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource Brush.Danger}"
+                               Margin="0,2,0,0"
+                               FontSize="{Binding DataContext.Conversation.TextSize,
+                                         RelativeSource={RelativeSource AncestorType=UserControl}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource BodyText}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Error}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <TextBlock Text="Translating…" Margin="0,2,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsWaiting}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+
+        <!-- Plain container: no hover or selection highlight on entries. -->
+        <Style x:Key="ConversationItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <ContentPresenter />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SessionStateDotStyle" TargetType="Ellipse">
+            <Setter Property="Width" Value="10" />
+            <Setter Property="Height" Value="10" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Fill" Value="{StaticResource Brush.TextSecondary}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Session.State}" Value="Running">
+                    <Setter Property="Fill" Value="{StaticResource Brush.Success}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Session.State}" Value="Starting">
+                    <Setter Property="Fill" Value="{StaticResource Brush.Warning}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Session.State}" Value="Error">
+                    <Setter Property="Fill" Value="{StaticResource Brush.Danger}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- All toolbar controls share a wrapping panel. The language choices
+             stay beside the status, and narrow windows wrap instead of clipping. -->
+        <WrapPanel Grid.Row="0" Margin="0,0,0,8" VerticalAlignment="Center">
+            <WrapPanel.Style>
+                <Style TargetType="WrapPanel">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsCaptionsOnly}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </WrapPanel.Style>
+            <TextBlock Text="Live Session"
+                       Style="{StaticResource PageTitleText}"
+                       VerticalAlignment="Center"
+                       Margin="0,4,20,4" />
+
+            <StackPanel Orientation="Horizontal"
+                        VerticalAlignment="Center"
+                        Margin="0,4,16,4">
+                <TextBlock Text="Captions"
+                           Style="{StaticResource PanelTitleText}"
+                           VerticalAlignment="Center" />
+                <Ellipse Style="{StaticResource SessionStateDotStyle}" Margin="8,0,7,0" />
+                <TextBlock Text="{Binding Session.StatusText}"
+                           Style="{StaticResource BodyText}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,16,4">
+                <RadioButton Content="Automatic"
+                             GroupName="CaptionLanguage"
+                             IsChecked="{Binding Session.IsAutomatic, Mode=TwoWay}"
+                             ToolTip="Automatic picks the language of every sentence. Choose English or Spanish when it picks wrong."
+                             AutomationProperties.Name="Automatic"
+                             Style="{StaticResource LanguageRadioButton}" />
+                <RadioButton Content="English"
+                             GroupName="CaptionLanguage"
+                             IsChecked="{Binding Session.IsEnglishOnly, Mode=TwoWay}"
+                             ToolTip="Automatic picks the language of every sentence. Choose English or Spanish when it picks wrong."
+                             AutomationProperties.Name="English"
+                             Style="{StaticResource LanguageRadioButton}" />
+                <RadioButton Content="Spanish"
+                             GroupName="CaptionLanguage"
+                             IsChecked="{Binding Session.IsSpanishOnly, Mode=TwoWay}"
+                             ToolTip="Automatic picks the language of every sentence. Choose English or Spanish when it picks wrong."
+                             AutomationProperties.Name="Spanish"
+                             Style="{StaticResource LanguageRadioButton}" />
+            </StackPanel>
+
+            <Button Content="{Binding Session.EngineWindowsText}"
+                    Command="{Binding Session.ToggleEngineWindowsCommand}"
+                    ToolTip="Show or hide the two Windows Live Captions windows. Captions keep working while they are hidden."
+                    MinWidth="160"
+                    Padding="12,4"
+                    Margin="0,4,8,4" />
+
+            <!-- Feedback for the last copy click; takes no space while empty. -->
+            <TextBlock Text="{Binding Conversation.CopyMessage, Mode=OneWay}"
+                       VerticalAlignment="Center"
+                       Margin="0,4,8,4">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Conversation.CopyMessage}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <Button Content="{Binding Conversation.ToggleOriginalText}"
+                    Command="{Binding Conversation.ToggleOriginalCommand}"
+                    MinWidth="116"
+                    Padding="12,4"
+                    Margin="0,4,8,4" />
+            <Button Content="A-"
+                    AutomationProperties.Name="Smaller text"
+                    Command="{Binding Conversation.SmallerTextCommand}"
+                    Padding="12,4"
+                    Margin="0,4,8,4" />
+            <Button Content="A+"
+                    AutomationProperties.Name="Larger text"
+                    Command="{Binding Conversation.LargerTextCommand}"
+                    Padding="12,4"
+                    Margin="0,4,8,4" />
+            <Button Content="Copy all"
+                    Command="{Binding Conversation.CopyAllCommand}"
+                    ToolTip="Copy the whole conversation."
+                    Padding="12,4"
+                    Margin="0,4,8,4" />
+            <Button Content="Clear"
+                    Command="{Binding Conversation.ClearCommand}"
+                    ToolTip="Clear the conversation."
+                    Padding="12,4"
+                    Margin="0,4,8,4" />
+            <Button Content="Captions only"
+                    Command="{Binding ToggleCaptionsOnlyCommand}"
+                    ToolTip="Hide everything except the captions."
+                    Padding="12,4"
+                    Margin="0,4,0,4" />
+        </WrapPanel>
+
+        <!-- The compact row replaces the toolbar only in captions-only mode. -->
+        <Grid Grid.Row="0" Margin="0,0,0,8">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsCaptionsOnly}" Value="True">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid Grid.Column="0" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Ellipse Grid.Column="0" Style="{StaticResource SessionStateDotStyle}" Margin="0,0,7,0" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding Session.StatusText}"
+                           Style="{StaticResource MutedText}"
+                           FontSize="11"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+            </Grid>
+            <StackPanel Grid.Column="1"
+                        Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center">
+                <Button Content="A-"
+                        AutomationProperties.Name="Smaller text"
+                        Command="{Binding Conversation.SmallerTextCommand}"
+                        ToolTip="Make the text smaller."
+                        FontSize="11"
+                        Padding="8,1"
+                        Margin="0,0,6,0" />
+                <Button Content="A+"
+                        AutomationProperties.Name="Larger text"
+                        Command="{Binding Conversation.LargerTextCommand}"
+                        ToolTip="Make the text larger."
+                        FontSize="11"
+                        Padding="8,1"
+                        Margin="0,0,6,0" />
+                <Button Content="Show all"
+                        Command="{Binding ToggleCaptionsOnlyCommand}"
+                        ToolTip="Show all buttons again."
+                        FontSize="11"
+                        Padding="8,1"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Session failures and unavailable reasons sit directly below the
+             toolbar, wrap with the page, and disappear when there is none. -->
+        <TextBlock Grid.Row="1"
+                   Text="{Binding Session.Message, Mode=OneWay}"
+                   TextWrapping="Wrap"
+                   Margin="0,0,0,12">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Session.Message}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Session.Message}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Session.State}" Value="Error">
+                            <Setter Property="Foreground" Value="{StaticResource Brush.Danger}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+
+        <!-- The conversation: one Card holding the virtualizing list, the
+             empty-state text while there is no content and the "Jump to newest"
+             button over the list. -->
+        <Border Grid.Row="2" Style="{StaticResource Card}">
+            <Grid>
+                <Grid>
+                    <!-- The virtualizing properties are set on the ListBox
+                         itself: on the panel inside the ItemsPanelTemplate
+                         they have no effect. ScrollUnit=Pixel is required so
+                         the offsets are counted in pixels, not items. -->
+                    <ListBox ItemsSource="{Binding Conversation.Entries}"
+                             ItemContainerStyle="{StaticResource ConversationItemStyle}"
+                             ItemTemplate="{StaticResource ConversationEntryTemplate}"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             Padding="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             HorizontalContentAlignment="Stretch"
+                             VirtualizingPanel.IsVirtualizing="True"
+                             VirtualizingPanel.VirtualizationMode="Recycling"
+                             VirtualizingPanel.ScrollUnit="Pixel"
+                             local:FollowNewest.IsEnabled="True"
+                             local:FollowNewest.IsFollowing="{Binding Conversation.IsFollowing, Mode=TwoWay}">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel />
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                    </ListBox>
+
+                    <!-- Empty state: shown only while there is no content. -->
+                    <StackPanel HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                IsHitTestVisible="False">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Conversation.HasContent}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <TextBlock Text="Captions and translations will appear here."
+                                   Style="{StaticResource MutedText}"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Text="Press Start to begin."
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,0">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Session.IsAvailable}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+
+                    <!-- Over the bottom right of the list; only while the
+                         view does not follow the newest text. -->
+                    <Button Content="Jump to newest"
+                            Command="{Binding Conversation.JumpToNewestCommand}"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,8,8"
+                            Padding="12,6">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Conversation.IsFollowing}" Value="False">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </Grid>
+
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

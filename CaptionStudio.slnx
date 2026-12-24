@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/CaptionStudio.App/CaptionStudio.App.csproj" />
+  <Project Path="tests/CaptionStudio.Tests/CaptionStudio.Tests.csproj" />
+</Solution>

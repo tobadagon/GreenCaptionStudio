@@ -1,0 +1,359 @@
+<UserControl x:Class="CaptionStudio.App.Views.TranslationSettingsControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CaptionStudio.App.Views"
+             xmlns:models="clr-namespace:CaptionStudio.App.Models">
+
+    <UserControl.Resources>
+        <!-- Inputs are enabled unless the view model is busy. -->
+        <local:InverseBooleanConverter x:Key="NotBusy" />
+
+        <!-- Problems and warnings take no space at all when empty. Each
+             style binds its own list's Count on the view model. -->
+        <Style x:Key="ProblemsList" TargetType="ItemsControl">
+            <Setter Property="Margin" Value="0,10,0,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Problems.Count}" Value="0">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Setter Property="Margin" Value="0" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="WarningsList" TargetType="ItemsControl">
+            <Setter Property="Margin" Value="0,10,0,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Warnings.Count}" Value="0">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Setter Property="Margin" Value="0" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <DataTemplate x:Key="ProblemItemTemplate">
+            <TextBlock Text="{Binding}"
+                       Foreground="{StaticResource Brush.Danger}"
+                       FontSize="12"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,2" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="WarningItemTemplate">
+            <TextBlock Text="{Binding}"
+                       Foreground="{StaticResource Brush.Warning}"
+                       FontSize="12"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,2" />
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+        <StackPanel>
+            <!-- ==================== Title ==================== -->
+            <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitleText}" />
+
+            <!-- ==================== Translation service ==================== -->
+            <TextBlock Text="Translation service" Style="{StaticResource FieldLabelText}" Margin="0,12,0,4" />
+            <ComboBox SelectedValuePath="Tag"
+                      SelectedValue="{Binding Service, Mode=TwoWay}"
+                      IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                      AutomationProperties.Name="Translation service">
+                <ComboBoxItem Content="AI model (on this PC or online)" Tag="AiModel" />
+                <ComboBoxItem Content="Google Translation (free, no key)" Tag="GoogleFree" />
+                <ComboBoxItem Content="Google Translation (your own key)" Tag="Google" />
+            </ComboBox>
+
+            <!-- Free Google service only: what the user should know before
+                 choosing it. The address is unofficial and can change. -->
+            <TextBlock Text="Free and unofficial: Google can limit it or turn it off at any time."
+                       Margin="0,4,0,0">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.GoogleFree}">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+
+            <!-- ==================== Service address ==================== -->
+            <!-- AI-model-only fields: hidden while a Google service is
+                 selected. The address, model and instructions are kept in the
+                 view model either way, so switching back restores them. -->
+            <StackPanel>
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.Google}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.GoogleFree}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+
+                <TextBlock Text="Service address" Style="{StaticResource FieldLabelText}" Margin="0,12,0,4" />
+                <TextBox Text="{Binding BaseUrl, UpdateSourceTrigger=PropertyChanged}"
+                         IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                         AutomationProperties.Name="Service address" />
+                <TextBlock Text="Example: http://localhost:1234/v1 for LM Studio."
+                           Style="{StaticResource MutedText}"
+                           Margin="0,4,0,0" />
+
+                <!-- ==================== Model ==================== -->
+                <TextBlock Text="Model" Style="{StaticResource FieldLabelText}" Margin="0,12,0,4" />
+                <TextBox Text="{Binding Model, UpdateSourceTrigger=PropertyChanged}"
+                         IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                         AutomationProperties.Name="Model" />
+            </StackPanel>
+
+            <!-- ==================== API key ==================== -->
+            <!-- The key is kept for the AI model and the keyed Google
+                 service; only the label changes. The free Google service has
+                 no key at all, so the whole section is hidden for it. -->
+            <StackPanel>
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.GoogleFree}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+
+                <TextBlock Margin="0,12,0,4">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource FieldLabelText}">
+                            <Setter Property="Text" Value="API key (optional)" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.Google}">
+                                    <Setter Property="Text" Value="Google API key" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- The key is never shown. The box is wired in code-behind
+                         only: PasswordBox cannot bind its password. -->
+                    <PasswordBox Grid.Column="0"
+                                 x:Name="ApiKeyBox"
+                                 PasswordChanged="ApiKeyBox_PasswordChanged"
+                                 IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                                 AutomationProperties.Name="API key" />
+
+                    <TextBlock Grid.Column="1"
+                               VerticalAlignment="Center"
+                               Margin="10,0,10,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                <Setter Property="Text" Value="No key is stored." />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasStoredKey}" Value="True">
+                                        <Setter Property="Text" Value="A key is stored." />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <Button Grid.Column="2"
+                            Content="Remove key"
+                            Command="{Binding RemoveKeyCommand}"
+                            AutomationProperties.Name="Remove key" />
+                </Grid>
+
+                <!-- Google only: what the user needs before the key works. -->
+                <TextBlock Margin="0,4,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                            <Setter Property="Text" Value="Needs a Google Cloud account with Cloud Translation turned on." />
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.Google}">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+
+            <!-- ==================== Instructions for the model ==================== -->
+            <!-- AI-model-only, like the address and the model above. -->
+            <StackPanel>
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.Google}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.GoogleFree}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+
+                <TextBlock Text="Instructions for the model" Style="{StaticResource FieldLabelText}" Margin="0,12,0,4" />
+                <TextBox Text="{Binding PromptTemplate, UpdateSourceTrigger=PropertyChanged}"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         MinHeight="90"
+                         MaxHeight="200"
+                         IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                         AutomationProperties.Name="Instructions for the model" />
+                <Button Content="Reset to default"
+                        Command="{Binding ResetPromptCommand}"
+                        HorizontalAlignment="Left"
+                        Margin="0,6,0,0"
+                        AutomationProperties.Name="Reset to default" />
+            </StackPanel>
+
+            <!-- ==================== Sliders ==================== -->
+            <!-- Sliders with the current value beside them: no invalid text
+                 is possible. All snap to their step. Temperature and context
+                 are AI-model-only; the timeout applies to every service. -->
+            <StackPanel>
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.Google}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Service}" Value="{x:Static models:TranslationServiceKind.GoogleFree}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+
+                <Grid Margin="0,16,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="Temperature" Style="{StaticResource FieldLabelText}" VerticalAlignment="Center" />
+                    <Slider Grid.Column="1"
+                            Minimum="0"
+                            Maximum="2"
+                            TickFrequency="0.1"
+                            IsSnapToTickEnabled="True"
+                            Value="{Binding Temperature, Mode=TwoWay}"
+                            IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                            AutomationProperties.Name="Temperature"
+                            VerticalAlignment="Center"
+                            Margin="8,0,12,0" />
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding Temperature, StringFormat=F1}"
+                               Style="{StaticResource BodyText}"
+                               VerticalAlignment="Center"
+                               MinWidth="30" />
+                </Grid>
+
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="Sentences of context" Style="{StaticResource FieldLabelText}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Slider Grid.Column="1"
+                            Minimum="0"
+                            Maximum="20"
+                            TickFrequency="1"
+                            IsSnapToTickEnabled="True"
+                            Value="{Binding ContextSize, Mode=TwoWay}"
+                            IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                            AutomationProperties.Name="Sentences of context"
+                            VerticalAlignment="Center"
+                            Margin="8,0,12,0" />
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding ContextSize}"
+                               Style="{StaticResource BodyText}"
+                               VerticalAlignment="Center"
+                               MinWidth="30" />
+                </Grid>
+            </StackPanel>
+
+            <Grid Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0" Text="Timeout" Style="{StaticResource FieldLabelText}" VerticalAlignment="Center" />
+                <Slider Grid.Column="1"
+                        Minimum="1"
+                        Maximum="120"
+                        TickFrequency="1"
+                        IsSnapToTickEnabled="True"
+                        Value="{Binding TimeoutSeconds, Mode=TwoWay}"
+                        IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"
+                        AutomationProperties.Name="Timeout"
+                        VerticalAlignment="Center"
+                        Margin="8,0,12,0" />
+                <TextBlock Grid.Column="2"
+                           Text="{Binding TimeoutSeconds, StringFormat={}{0} s}"
+                           Style="{StaticResource BodyText}"
+                           VerticalAlignment="Center"
+                           MinWidth="42" />
+            </Grid>
+
+            <!-- ==================== Problems and warnings ==================== -->
+            <ItemsControl ItemsSource="{Binding Problems}"
+                          ItemTemplate="{StaticResource ProblemItemTemplate}"
+                          Style="{StaticResource ProblemsList}" />
+            <ItemsControl ItemsSource="{Binding Warnings}"
+                          ItemTemplate="{StaticResource WarningItemTemplate}"
+                          Style="{StaticResource WarningsList}" />
+
+            <!-- ==================== Save, Test, message ==================== -->
+            <Grid Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button Grid.Column="0"
+                        Content="Save"
+                        Style="{StaticResource AccentButton}"
+                        Command="{Binding SaveCommand}"
+                        AutomationProperties.Name="Save" />
+                <Button Grid.Column="1"
+                        Content="Test"
+                        Command="{Binding TestCommand}"
+                        Margin="8,0,0,0"
+                        AutomationProperties.Name="Test" />
+                <TextBlock Grid.Column="2"
+                           Text="{Binding Message}"
+                           Style="{StaticResource BodyText}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Margin="12,0,0,0" />
+            </Grid>
+
+            <TextBlock Text="Test sends one sample sentence to this service."
+                       Style="{StaticResource MutedText}"
+                       Margin="0,8,0,0" />
+        </StackPanel>
+    </Border>
+</UserControl>

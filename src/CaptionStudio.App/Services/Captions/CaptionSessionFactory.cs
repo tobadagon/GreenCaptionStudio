@@ -1,0 +1,222 @@
+using CaptionStudio.App.Configuration;
+using CaptionStudio.App.Models;
+using CaptionStudio.App.Services.Abstractions;
+using CaptionStudio.App.Services.Translation;
+using CaptionStudio.App.Services.Workers;
+
+namespace CaptionStudio.App.Services.Captions;
+
+/// <summary>
+/// Builds a caption session from the current saved settings. Creating a session
+/// only validates and wires its services; <see cref="ICaptionSession.StartAsync"/>
+/// is the operation that launches the workers.
+/// </summary>
+public sealed class CaptionSessionFactory
+{
+    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(250);
+
+    private readonly AppConfig _config;
+    private readonly ISecretStore _secrets;
+    private readonly IEnvironmentDiscovery _discovery;
+    private readonly IProcessStarter _starter;
+    private readonly string _appPath;
+    private readonly Func<ChatProviderOptions, ITranslationProvider> _createProvider;
+    private readonly Func<GoogleProviderOptions, ITranslationProvider> _createGoogleProvider;
+    private readonly Func<TimeSpan, ITranslationProvider> _createGoogleFreeProvider;
+    private readonly TimeProvider _time;
+
+    public CaptionSessionFactory(
+        AppConfig config,
+        ISecretStore secrets,
+        IEnvironmentDiscovery discovery,
+        IProcessStarter starter,
+        string appPath,
+        Func<ChatProviderOptions, ITranslationProvider> createProvider,
+        Func<GoogleProviderOptions, ITranslationProvider> createGoogleProvider,
+        Func<TimeSpan, ITranslationProvider> createGoogleFreeProvider,
+        TimeProvider time)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(secrets);
+        ArgumentNullException.ThrowIfNull(discovery);
+        ArgumentNullException.ThrowIfNull(starter);
+        ArgumentNullException.ThrowIfNull(appPath);
+        ArgumentNullException.ThrowIfNull(createProvider);
+        ArgumentNullException.ThrowIfNull(createGoogleProvider);
+        ArgumentNullException.ThrowIfNull(createGoogleFreeProvider);
+        ArgumentNullException.ThrowIfNull(time);
+
+        _config = config;
+        _secrets = secrets;
+        _discovery = discovery;
+        _starter = starter;
+        _appPath = appPath;
+        _createProvider = createProvider;
+        _createGoogleProvider = createGoogleProvider;
+        _createGoogleFreeProvider = createGoogleFreeProvider;
+        _time = time;
+    }
+
+    /// <summary>Creates a new session without starting either worker.</summary>
+    public ICaptionSession Create()
+    {
+        WorkerConfiguration englishWorker = Worker(TranslationDirection.EnglishToSpanish);
+        WorkerConfiguration spanishWorker = Worker(TranslationDirection.SpanishToEnglish);
+        EnvironmentReport environment = _discovery.Discover();
+
+        if (!environment.LiveCaptions.IsFound)
+        {
+            throw new InvalidOperationException(environment.LiveCaptions.Detail);
+        }
+
+        if (!environment.SandboxiePlus.IsFound)
+        {
+            throw new InvalidOperationException(environment.SandboxiePlus.Detail);
+        }
+
+        string? sandboxName = spanishWorker.SandboxName;
+        if (string.IsNullOrWhiteSpace(sandboxName))
+        {
+            throw new InvalidOperationException("Choose a sandbox in Settings first.");
+        }
+
+        if (!environment.Sandboxes.IsReadable)
+        {
+            throw new InvalidOperationException(environment.Sandboxes.Detail);
+        }
+
+        if (!environment.Sandboxes.Names.Contains(sandboxName))
+        {
+            throw new InvalidOperationException(
+                $"The sandbox {sandboxName} was not found. Choose another one in Settings.");
+        }
+
+        // Validate in display order. Besides producing the first useful error,
+        // this avoids reading a later worker's key after an earlier failure.
+        string? englishGoogleKey = ValidateWorker(englishWorker);
+        string? spanishGoogleKey = ValidateWorker(spanishWorker);
+
+        ITranslationProvider englishProvider = CreateProvider(englishWorker, englishGoogleKey);
+        ITranslationProvider spanishProvider = CreateProvider(spanishWorker, spanishGoogleKey);
+
+        var englishLauncher = new WorkerLauncher(
+            _starter,
+            _appPath,
+            ConversationTracker.EnglishWorkerId,
+            "en-US",
+            sandboxieStartPath: null,
+            sandboxName: null);
+        var spanishLauncher = new WorkerLauncher(
+            _starter,
+            _appPath,
+            ConversationTracker.SpanishWorkerId,
+            "es-MX",
+            environment.SandboxiePlus.Path,
+            sandboxName);
+
+        var englishSource = new WorkerCaptionSource(
+            ConversationTracker.EnglishWorkerId,
+            englishLauncher.LaunchAsync,
+            StartTimeout,
+            StopTimeout);
+        var spanishSource = new WorkerCaptionSource(
+            ConversationTracker.SpanishWorkerId,
+            spanishLauncher.LaunchAsync,
+            StartTimeout,
+            StopTimeout);
+
+        var englishToSpanish = new TranslationPipeline(
+            englishProvider,
+            new TranslationPipelineOptions(
+                "English",
+                "Spanish",
+                englishWorker.Translation.ContextSize));
+        var spanishToEnglish = new TranslationPipeline(
+            spanishProvider,
+            new TranslationPipelineOptions(
+                "Spanish",
+                "English",
+                spanishWorker.Translation.ContextSize));
+
+        var englishPreview = new PreviewTranslator(
+            englishProvider,
+            "English",
+            "Spanish",
+            _time,
+            TimeSpan.FromMilliseconds(700),
+            TimeSpan.FromSeconds(5));
+        var spanishPreview = new PreviewTranslator(
+            spanishProvider,
+            "Spanish",
+            "English",
+            _time,
+            TimeSpan.FromMilliseconds(700),
+            TimeSpan.FromSeconds(5));
+
+        return new CaptionSession(
+            englishSource,
+            spanishSource,
+            englishToSpanish,
+            spanishToEnglish,
+            new ConversationTracker(),
+            _time,
+            TickInterval,
+            englishPreview,
+            spanishPreview);
+    }
+
+    private WorkerConfiguration Worker(TranslationDirection direction) =>
+        _config.TranslationWorkers.First(worker => worker.Direction == direction);
+
+    private string? ValidateWorker(WorkerConfiguration worker)
+    {
+        TranslationSettings settings = worker.Translation;
+        if (!settings.IsConfigured || settings.Validate().Count > 0)
+        {
+            throw TranslationProblem(worker);
+        }
+
+        if (settings.Service != TranslationServiceKind.Google)
+        {
+            return null;
+        }
+
+        string? key = _secrets.Get("google-" + worker.Id);
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            throw TranslationProblem(worker);
+        }
+
+        return key;
+    }
+
+    private ITranslationProvider CreateProvider(WorkerConfiguration worker, string? googleKey)
+    {
+        TranslationSettings settings = worker.Translation;
+        TimeSpan timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
+
+        return settings.Service switch
+        {
+            TranslationServiceKind.Google => _createGoogleProvider(new GoogleProviderOptions
+            {
+                ApiKey = googleKey!,
+                Timeout = timeout,
+            }),
+            TranslationServiceKind.GoogleFree => _createGoogleFreeProvider(timeout),
+            _ => _createProvider(new ChatProviderOptions
+            {
+                BaseUrl = new Uri(settings.BaseUrl),
+                Model = settings.Model,
+                PromptTemplate = settings.PromptTemplate,
+                Temperature = settings.Temperature,
+                Timeout = timeout,
+                ApiKey = _secrets.Get("translation-" + worker.Id),
+            }),
+        };
+    }
+
+    private static InvalidOperationException TranslationProblem(WorkerConfiguration worker) =>
+        new($"Set up the translation for {worker.DisplayName} in Settings first.");
+}

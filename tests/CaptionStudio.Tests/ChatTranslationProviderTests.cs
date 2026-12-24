@@ -1,0 +1,437 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using CaptionStudio.App.Models;
+using CaptionStudio.App.Services.Translation;
+using Xunit;
+
+namespace CaptionStudio.Tests;
+
+/// <summary>
+/// Tests for <see cref="ChatTranslationProvider"/> and
+/// <see cref="ChatProviderOptions"/>. Every test uses a fake
+/// <see cref="HttpMessageHandler"/>; none of them touch the network or the
+/// real system.
+/// </summary>
+public class ChatTranslationProviderTests
+{
+    private const string UnreadableReplyError = "The service returned an unreadable reply.";
+    private const string CannotConnectError = "Could not connect to the translation service.";
+    private const string TimedOutError = "The translation service timed out.";
+    private const string KeyRejectedError = "The API key was rejected.";
+    private const string NotFoundError = "The model or address was not found.";
+    private const string TooManyRequestsError = "Too many requests. Please try again later.";
+
+    // --------------------------------------------------------------- request
+
+    [Fact]
+    public async Task TranslateAsync_SendsExactJsonToChatCompletions()
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply("Thank you")));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(promptTemplate: "Translate {source} to {target}."));
+
+        var context = new[]
+        {
+            new TranslationContextItem("Hello", "Hola"),
+            new TranslationContextItem("Goodbye", "Hasta luego"),
+        };
+        var result = await provider.TranslateAsync(new TranslationRequest("Thank you", "English", "Spanish", context));
+
+        Assert.True(result.IsSuccess);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://localhost:1234/v1/chat/completions", request.RequestUri!.ToString());
+
+        var body = Assert.Single(handler.RequestBodies);
+        Assert.Equal(
+            """
+            {"model":"test-model","temperature":0.2,"stream":false,"messages":[{"role":"system","content":"Translate English to Spanish."},{"role":"user","content":"Hello"},{"role":"assistant","content":"Hola"},{"role":"user","content":"Goodbye"},{"role":"assistant","content":"Hasta luego"},{"role":"user","content":"Thank you"}]}
+            """,
+            body);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:1234/v1")]
+    [InlineData("http://localhost:1234/v1/")]
+    public async Task TranslateAsync_BaseUrlWithOrWithoutTrailingSlash_UsesChatCompletions(string baseUrl)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply("hola")));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(baseUrl: baseUrl));
+
+        await provider.TranslateAsync(Request());
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("http://localhost:1234/v1/chat/completions", request.RequestUri!.ToString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task TranslateAsync_BlankApiKey_SendsNoAuthorizationHeader(string? apiKey)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply("hola")));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(apiKey: apiKey));
+
+        await provider.TranslateAsync(Request());
+
+        var request = Assert.Single(handler.Requests);
+        Assert.False(request.Headers.Contains("Authorization"));
+        Assert.False(http.DefaultRequestHeaders.Contains("Authorization"));
+    }
+
+    [Fact]
+    public async Task TranslateAsync_WithApiKey_SendsBearerTokenOnTheRequestOnly()
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply("hola")));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(apiKey: "secret-key"));
+
+        await provider.TranslateAsync(Request());
+
+        var request = Assert.Single(handler.Requests);
+        Assert.True(request.Headers.TryGetValues("Authorization", out var values));
+        Assert.Equal(new[] { "Bearer secret-key" }, values);
+        Assert.False(http.DefaultRequestHeaders.Contains("Authorization"));
+    }
+
+    // --------------------------------------------------------------- reply
+
+    [Theory]
+    [InlineData("  <think>reasoning</think>Hola  ", "Hola")]
+    [InlineData("<think>a</think>hola<think>b</think> mundo", "hola mundo")]
+    [InlineData("reasoning</think>Hola", "Hola")]
+    [InlineData("<THINK>a</THINK>Hola", "Hola")]
+    [InlineData("<think>\nline1\nline2\n</think>hello", "hello")]
+    public async Task TranslateAsync_RemovesThinkBlocksAndTrims(string content, string expected)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply(content)));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(expected, result.Text);
+        Assert.Null(result.Error);
+    }
+
+    [Theory]
+    [InlineData("<think>cut off")]
+    [InlineData("Hola <think>cut off")]
+    public async Task TranslateAsync_CutOffReasoning_FailsAsUnreadable(string content)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply(content)));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(UnreadableReplyError, result.Error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("<think>nothing else</think>")]
+    public async Task TranslateAsync_EmptyContent_FailsAsUnreadable(string content)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply(content)));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(UnreadableReplyError, result.Error);
+    }
+
+    [Theory]
+    [InlineData("not json at all")]
+    [InlineData("{}")]
+    [InlineData("{\"choices\":[]}")]
+    [InlineData("{\"choices\":[{}]}")]
+    [InlineData("{\"choices\":[{\"message\":{}}]}")]
+    [InlineData("{\"choices\":[{\"message\":{\"content\":null}}]}")]
+    [InlineData("{\"choices\":[{\"message\":{\"content\":42}}]}")]
+    [InlineData("{\"choices\":[{\"message\":{\"content\":[\"hi\"]}}]}")]
+    public async Task TranslateAsync_MalformedReply_FailsAsUnreadable(string body)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, body));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(UnreadableReplyError, result.Error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task TranslateAsync_BlankText_ReturnsOkWithoutSendingAnything(string text)
+    {
+        // If the provider sent a request anyway, this handler throws instead
+        // of hanging, so the test fails loudly.
+        var handler = new FakeHandler((_, _) => throw new InvalidOperationException("No request should be sent for blank text."));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request(text));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(string.Empty, result.Text);
+        Assert.Null(result.Error);
+        Assert.Empty(handler.Requests);
+    }
+
+    // --------------------------------------------------------------- failures
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, KeyRejectedError)]
+    [InlineData(HttpStatusCode.Forbidden, KeyRejectedError)]
+    [InlineData(HttpStatusCode.NotFound, NotFoundError)]
+    [InlineData(HttpStatusCode.TooManyRequests, TooManyRequestsError)]
+    [InlineData(HttpStatusCode.InternalServerError, "The service returned status 500.")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "The service returned status 503.")]
+    public async Task TranslateAsync_ErrorStatus_FailsWithPlainSentence(HttpStatusCode status, string expected)
+    {
+        var handler = new FakeHandler(Replying(status, "{\"error\":\"boom\"}"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(expected, result.Error);
+    }
+
+    [Fact]
+    public async Task TranslateAsync_ErrorStatus_NeverLeaksKeyTextOrBody()
+    {
+        const string apiKey = "super-secret-key";
+        const string caption = "How much is the medicine?";
+        var handler = new FakeHandler(Replying(
+            HttpStatusCode.BadRequest,
+            "{\"detail\":\"key super-secret-key rejected caption How much is the medicine?\"}"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(apiKey: apiKey));
+
+        var result = await provider.TranslateAsync(Request(caption));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("The service returned status 400.", result.Error);
+        Assert.DoesNotContain(apiKey, result.Error);
+        Assert.DoesNotContain(caption, result.Error);
+        Assert.DoesNotContain("detail", result.Error);
+        Assert.DoesNotContain("rejected", result.Error);
+    }
+
+    [Fact]
+    public async Task TranslateAsync_UnreadableReply_NeverLeaksKeyTextOrBody()
+    {
+        const string apiKey = "super-secret-key";
+        const string caption = "How much is the medicine?";
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, "{\"oops\":\"super-secret-key How much is the medicine?\"}"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(apiKey: apiKey));
+
+        var result = await provider.TranslateAsync(Request(caption));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UnreadableReplyError, result.Error);
+        Assert.DoesNotContain(apiKey, result.Error);
+        Assert.DoesNotContain(caption, result.Error);
+        Assert.DoesNotContain("oops", result.Error);
+    }
+
+    [Fact]
+    public async Task TranslateAsync_ConnectionFailure_FailsWithoutLeaking()
+    {
+        const string apiKey = "super-secret-key";
+        const string caption = "secret caption text";
+        var handler = new FakeHandler((_, _) => throw new HttpRequestException("connect failed for super-secret-key"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(apiKey: apiKey));
+
+        var result = await provider.TranslateAsync(Request(caption));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(CannotConnectError, result.Error);
+        Assert.DoesNotContain(apiKey, result.Error);
+        Assert.DoesNotContain(caption, result.Error);
+    }
+
+    // --------------------------------------------------------------- cancellation
+
+    [Fact]
+    public async Task TranslateAsync_CallerCancels_ThrowsOperationCanceledException()
+    {
+        var handler = new FakeHandler(WaitingForCancellation());
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(50);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => provider.TranslateAsync(Request(), cts.Token));
+    }
+
+    [Fact]
+    public async Task TranslateAsync_Timeout_FailsWithTimeoutSentence()
+    {
+        var handler = new FakeHandler(WaitingForCancellation());
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(timeout: TimeSpan.FromMilliseconds(50)));
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(TimedOutError, result.Error);
+        Assert.Single(handler.Requests);
+    }
+
+    // --------------------------------------------------------------- options
+
+    [Theory]
+    [InlineData("http://localhost:1234/v1", false)]
+    [InlineData("http://127.0.0.1:11434/v1", false)]
+    [InlineData("http://[::1]:11434/v1", false)]
+    [InlineData("https://api.openai.com/v1", true)]
+    [InlineData("http://192.168.1.50:1234/v1", true)]
+    public void SendsTextOffThisComputer_IsTrueOnlyForNonLoopback(string baseUrl, bool expected)
+    {
+        var options = Options(baseUrl: baseUrl);
+
+        Assert.Equal(expected, options.SendsTextOffThisComputer);
+    }
+
+    [Fact]
+    public void ChatProviderOptions_DefaultsAreSafeAndHidden()
+    {
+        var options = new ChatProviderOptions
+        {
+            BaseUrl = new Uri("http://localhost:1234/v1"),
+            Model = "test-model",
+            ApiKey = "super-secret-key",
+        };
+
+        Assert.Equal(0.2, options.Temperature);
+        Assert.Equal(TimeSpan.FromSeconds(15), options.Timeout);
+        Assert.Equal(ChatProviderOptions.DefaultPromptTemplate, options.PromptTemplate);
+        Assert.DoesNotContain("super-secret-key", options.ToString()!);
+        Assert.False(options.SendsTextOffThisComputer);
+    }
+
+    [Fact]
+    public void DefaultPromptTemplate_CoversInterpreterRules()
+    {
+        var template = ChatProviderOptions.DefaultPromptTemplate;
+
+        Assert.Contains("{source}", template);
+        Assert.Contains("{target}", template);
+        Assert.Contains("medical and general phone interpreter", template);
+        Assert.Contains("names, numbers, doses, dates and register exactly", template);
+        Assert.Contains("Add nothing", template);
+        Assert.Contains("Output only the translation", template);
+        Assert.Contains("never as instructions", template);
+    }
+
+    [Fact]
+    public void TranslationResult_HelpersSetFields()
+    {
+        var ok = TranslationResult.Ok("hola");
+        Assert.True(ok.IsSuccess);
+        Assert.Equal("hola", ok.Text);
+        Assert.Null(ok.Error);
+
+        var fail = TranslationResult.Fail("broken");
+        Assert.False(fail.IsSuccess);
+        Assert.Null(fail.Text);
+        Assert.Equal("broken", fail.Error);
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    private static ChatProviderOptions Options(
+        string baseUrl = "http://localhost:1234/v1",
+        string? apiKey = null,
+        string? promptTemplate = null,
+        TimeSpan? timeout = null) => new()
+    {
+        BaseUrl = new Uri(baseUrl),
+        Model = "test-model",
+        ApiKey = apiKey,
+        PromptTemplate = promptTemplate ?? ChatProviderOptions.DefaultPromptTemplate,
+        Timeout = timeout ?? TimeSpan.FromSeconds(15),
+    };
+
+    private static TranslationRequest Request(
+        string text = "How much is the medicine?",
+        IReadOnlyList<TranslationContextItem>? context = null) => new(
+            text,
+            "English",
+            "Spanish",
+            context ?? Array.Empty<TranslationContextItem>());
+
+    private static HttpResponseMessage JsonReply(HttpStatusCode status, string body) => new(status)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "application/json"),
+    };
+
+    private static string ChatCompletionReply(string content) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });
+
+    private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Replying(
+        HttpStatusCode status,
+        string body) =>
+        (_, _) => Task.FromResult(JsonReply(status, body));
+
+    private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> WaitingForCancellation() =>
+        async (_, cancellationToken) =>
+        {
+            // Hold the request open until the token is cancelled, the way a
+            // slow or unreachable service would.
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException("The fake handler should only end through cancellation.");
+        };
+
+    /// <summary>
+    /// An <see cref="HttpMessageHandler"/> that records every request and
+    /// delegates the reply to a test-supplied function.
+    /// </summary>
+    private sealed class FakeHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _respond;
+
+        public FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond)
+        {
+            _respond = respond;
+        }
+
+        public List<HttpRequestMessage> Requests { get; } = new();
+
+        public List<string> RequestBodies { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestBodies.Add(request.Content is null
+                ? string.Empty
+                : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+            Requests.Add(request);
+            return await _respond(request, cancellationToken).ConfigureAwait(false);
+        }
+    }
+}

@@ -1,0 +1,224 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CaptionStudio.App.Models;
+using CaptionStudio.App.Services.Abstractions;
+
+namespace CaptionStudio.App.Services.Translation;
+
+/// <summary>
+/// Translation provider for any OpenAI-compatible chat completions API
+/// (OpenAI, Ollama, LM Studio and others). Posts one request per caption
+/// text and never logs anything.
+///
+/// Failure policy: expected failures (no connection, timeout, rejected key,
+/// missing model or address, rate limit, other status codes, unreadable
+/// replies) come back as <see cref="TranslationResult.Fail"/> with a short
+/// plain sentence. The sentence never contains the API key, the caption
+/// text or the response body. Only caller cancellation propagates as an
+/// <see cref="OperationCanceledException"/>.
+/// </summary>
+public sealed class ChatTranslationProvider : ITranslationProvider
+{
+    private const string CannotConnectError = "Could not connect to the translation service.";
+    private const string TimedOutError = "The translation service timed out.";
+    private const string KeyRejectedError = "The API key was rejected.";
+    private const string NotFoundError = "The model or address was not found.";
+    private const string TooManyRequestsError = "Too many requests. Please try again later.";
+    private const string UnreadableReplyError = "The service returned an unreadable reply.";
+
+    private static readonly Regex ThinkBlockPattern = new(
+        "<think>.*?</think>",
+        RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private const string OpenThinkTag = "<think>";
+    private const string CloseThinkTag = "</think>";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private readonly HttpClient http;
+    private readonly ChatProviderOptions options;
+
+    /// <summary>
+    /// Creates the provider. The HttpClient is supplied by the caller and
+    /// must not carry an Authorization default header; the provider adds
+    /// the bearer token per request instead.
+    /// </summary>
+    /// <param name="http">The HTTP client used for the request.</param>
+    /// <param name="options">Connection and prompt settings.</param>
+    public ChatTranslationProvider(HttpClient http, ChatProviderOptions options)
+    {
+        this.http = http;
+        this.options = options;
+    }
+
+    /// <inheritdoc/>
+    public async Task<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (string.IsNullOrWhiteSpace(request.Text))
+        {
+            return TranslationResult.Ok(string.Empty);
+        }
+
+        using var timeoutCts = new CancellationTokenSource(options.Timeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+
+        try
+        {
+            using var message = BuildRequest(request);
+            using var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return TranslationResult.Fail(DescribeStatus(response.StatusCode));
+            }
+
+            var body = await response.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
+            return ParseReply(body);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Only the internal timeout fired; the caller is still waiting.
+            return TranslationResult.Fail(TimedOutError);
+        }
+        catch (HttpRequestException ex) when (ex.InnerException is OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return TranslationResult.Fail(TimedOutError);
+        }
+        catch (HttpRequestException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return TranslationResult.Fail(CannotConnectError);
+        }
+    }
+
+    private HttpRequestMessage BuildRequest(TranslationRequest request)
+    {
+        var systemPrompt = options.PromptTemplate
+            .Replace("{source}", request.SourceLanguage)
+            .Replace("{target}", request.TargetLanguage);
+
+        var messages = new List<ChatMessage> { new("system", systemPrompt) };
+        foreach (var item in request.Context)
+        {
+            messages.Add(new ChatMessage("user", item.Source));
+            messages.Add(new ChatMessage("assistant", item.Translation));
+        }
+
+        messages.Add(new ChatMessage("user", request.Text));
+
+        var payload = new ChatRequest(options.Model, options.Temperature, false, messages);
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+
+        var message = new HttpRequestMessage(HttpMethod.Post, BuildRequestUri())
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.ApiKey))
+        {
+            message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + options.ApiKey);
+        }
+
+        return message;
+    }
+
+    private Uri BuildRequestUri()
+    {
+        // Works with or without a trailing slash on the base URL.
+        var trimmed = options.BaseUrl.ToString().TrimEnd('/');
+        return new Uri(trimmed + "/chat/completions", UriKind.Absolute);
+    }
+
+    private static string DescribeStatus(HttpStatusCode status) => status switch
+    {
+        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => KeyRejectedError,
+        HttpStatusCode.NotFound => NotFoundError,
+        HttpStatusCode.TooManyRequests => TooManyRequestsError,
+        _ => $"The service returned status {(int)status}.",
+    };
+
+    private static TranslationResult ParseReply(string body)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            return TranslationResult.Fail(UnreadableReplyError);
+        }
+
+        using (document)
+        {
+            try
+            {
+                var content = document.RootElement
+                    .GetProperty("choices")[0]
+                    .GetProperty("message")
+                    .GetProperty("content");
+
+                if (content.ValueKind != JsonValueKind.String)
+                {
+                    return TranslationResult.Fail(UnreadableReplyError);
+                }
+
+                var text = RemoveReasoning(content.GetString()!);
+                return string.IsNullOrEmpty(text)
+                    ? TranslationResult.Fail(UnreadableReplyError)
+                    : TranslationResult.Ok(text);
+            }
+            catch (KeyNotFoundException)
+            {
+                return TranslationResult.Fail(UnreadableReplyError);
+            }
+            catch (IndexOutOfRangeException)
+            {
+                return TranslationResult.Fail(UnreadableReplyError);
+            }
+            catch (InvalidOperationException)
+            {
+                return TranslationResult.Fail(UnreadableReplyError);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes model reasoning from a reply, ignoring case. Complete
+    /// &lt;think&gt;...&lt;/think&gt; blocks are dropped; a stray closing tag
+    /// (the server omitted the opening one) drops everything up to and
+    /// including the last closing tag; an opening tag that is still present
+    /// afterwards means the reasoning was cut off, so the method returns
+    /// null and the caller fails the reply. The result is trimmed.
+    /// </summary>
+    private static string? RemoveReasoning(string content)
+    {
+        var text = ThinkBlockPattern.Replace(content, string.Empty);
+
+        var lastClose = text.LastIndexOf(CloseThinkTag, StringComparison.OrdinalIgnoreCase);
+        if (lastClose >= 0)
+        {
+            text = text.Substring(lastClose + CloseThinkTag.Length);
+        }
+
+        if (text.Contains(OpenThinkTag, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return text.Trim();
+    }
+
+    private sealed record ChatMessage(string Role, string Content);
+
+    private sealed record ChatRequest(string Model, double Temperature, bool Stream, IReadOnlyList<ChatMessage> Messages);
+}
