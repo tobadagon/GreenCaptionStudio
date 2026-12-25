@@ -79,3 +79,8 @@ The app uses no NuGet packages. Only the tests do.
 
 Early version. Live tests so far were made with English and Spanish. Not made by or connected with Microsoft, Google or
 Sandboxie-Plus.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Windows Live Captions, Sandboxie-Plus and the translation services have
+their own terms.
