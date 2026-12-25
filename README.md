@@ -57,6 +57,9 @@ To update the app later, open **Settings** and press **Check for updates**.
   setup, then press **Set up for me** in the app.
 - **No captions:** close other programs that use Windows Live Captions.
 
+Something else? Tell us on the [Issues](../../issues) page: what you did, what you saw, and the version
+shown in Settings. Issues are public, so never include names, conversation text or API keys.
+
 Sandboxie-Plus is a separate program with its own licence. Check its terms before you use it for
 business.
 
@@ -65,7 +68,8 @@ business.
 Live Captions turns the sound into text on your computer. The text is then sent to the
 translation service that you choose. With an online service, the words of the conversation leave
 your computer. Check that this is allowed before you use it for confidential calls. API keys are
-stored encrypted for your Windows user.
+stored encrypted for your Windows user. The app looks for a new version on GitHub only when you press
+**Check for updates**.
 
 ## Build
 
@@ -81,7 +85,8 @@ The app uses no NuGet packages. Only the tests do.
 
 ## Status
 
-Early version. Live tests so far were made with English and Spanish. Not made by or connected with Microsoft, Google or
+Early version. Live tests so far were made with English and Spanish, and very long calls have not been
+tested yet. Not made by or connected with Microsoft, Google or
 Sandboxie-Plus.
 
 ## Support

@@ -9,7 +9,7 @@
     <ApplicationIcon>Resources\gcs.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.3.1</Version>
+    <Version>0.3.2</Version>
     <Product>Green Caption Studio</Product>
     <AssemblyTitle>Green Caption Studio</AssemblyTitle>
     <Description>Live caption translation workstation for Windows.</Description>

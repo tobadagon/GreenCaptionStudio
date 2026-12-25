@@ -8,6 +8,12 @@ public sealed class ViewPlacement
     private Rect? _fullView;
     private Rect? _captionsOnly;
 
+    public void Restore(Rect? fullView, Rect? captionsOnly)
+    {
+        _fullView = fullView;
+        _captionsOnly = captionsOnly;
+    }
+
     public Rect? Switch(bool toCaptionsOnly, Rect current)
     {
         if (toCaptionsOnly)

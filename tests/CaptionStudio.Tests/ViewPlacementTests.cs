@@ -10,6 +10,15 @@ public sealed class ViewPlacementTests
     private static readonly Rect Captions = new(30, 40, 360, 200);
 
     [Fact]
+    public void RestoreThenSwitchUsesBothSavedPlaces()
+    {
+        var placement = new ViewPlacement();
+        placement.Restore(Full, Captions);
+        Assert.Equal(Captions, placement.Switch(true, Full));
+        Assert.Equal(Full, placement.Switch(false, Captions));
+    }
+
+    [Fact]
     public void FirstEntryReturnsNull()
     {
         var placement = new ViewPlacement();

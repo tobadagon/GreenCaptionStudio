@@ -13,17 +13,48 @@ namespace CaptionStudio.App.Views;
 public partial class MainWindow : Window
 {
     private readonly ViewPlacement _placement = new();
+    private readonly WindowPlacementStore? _placementStore;
     private LiveSessionViewModel? _liveSession;
     private Rect? _fullViewBounds;
     private Rect? _captionsOnlyBounds;
+    private bool _restoringPlacement;
 
-    public MainWindow()
+    public MainWindow(WindowPlacementStore? placementStore = null)
     {
+        _placementStore = placementStore;
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
         SizeChanged += OnSizeChanged;
         LocationChanged += OnLocationChanged;
         SubscribeToLiveSession();
+
+        var saved = placementStore?.Load();
+        if (saved is null)
+            return;
+
+        var screens = new Rect(
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth,
+            SystemParameters.VirtualScreenHeight);
+        var fullView = WindowPlacementStore.Fit(saved.FullView, new Size(1080, 640), screens);
+        var captionsOnly = WindowPlacementStore.Fit(saved.CaptionsOnly, new Size(360, 200), screens);
+        _restoringPlacement = true;
+        Loaded += (_, _) => _restoringPlacement = false;
+        _placement.Restore(fullView, captionsOnly);
+        _fullViewBounds = fullView;
+        _captionsOnlyBounds = captionsOnly;
+
+        if (fullView is not { } bounds)
+            return;
+
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = bounds.Left;
+        Top = bounds.Top;
+        Width = bounds.Width;
+        Height = bounds.Height;
+        if (saved.IsMaximized)
+            WindowState = WindowState.Maximized;
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e) =>
@@ -67,6 +98,23 @@ public partial class MainWindow : Window
         }));
     }
 
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || _placementStore is null)
+            return;
+
+        _placementStore.Save(new SavedPlacement(
+            ToSavedWindow(_fullViewBounds),
+            ToSavedWindow(_captionsOnlyBounds),
+            WindowState == WindowState.Maximized && _liveSession?.IsCaptionsOnly != true));
+    }
+
+    private static SavedWindow? ToSavedWindow(Rect? bounds) =>
+        bounds is { } value
+            ? new SavedWindow(value.Left, value.Top, value.Width, value.Height)
+            : null;
+
     private Rect CurrentBounds => new(Left, Top, ActualWidth, ActualHeight);
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e) => RememberBounds();
@@ -75,6 +123,8 @@ public partial class MainWindow : Window
 
     private void RememberBounds()
     {
+        if (_restoringPlacement)
+            return;
         if (WindowState is WindowState.Maximized or WindowState.Minimized)
             return;
         if (_liveSession?.IsCaptionsOnly == true)

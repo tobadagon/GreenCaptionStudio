@@ -238,7 +238,8 @@ public partial class App : Application
             }
         };
 
-        mainWindow = new MainWindow
+        mainWindow = new MainWindow(
+            new WindowPlacementStore(Path.Combine(configStore.DataDirectory, "window.json")))
         {
             DataContext = viewModel,
         };
