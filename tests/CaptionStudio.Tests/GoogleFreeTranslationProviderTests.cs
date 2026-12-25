@@ -118,9 +118,24 @@ public class GoogleFreeTranslationProviderTests
         Assert.Equal(EndpointBase + "&sl=es&tl=en", Assert.Single(handler.Requests).RequestUri!.ToString());
     }
 
+    [Fact]
+    public async Task TranslateAsync_PortugueseToSimplifiedChinese_SendsGoogleCodes()
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, """["你好"]"""));
+        using var http = new HttpClient(handler);
+        var provider = new GoogleFreeTranslationProvider(http, TimeSpan.FromSeconds(15));
+
+        var result = await provider.TranslateAsync(Request("Olá", "Portuguese", "Chinese (Simplified)"));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(
+            EndpointBase + "&sl=pt&tl=zh-CN",
+            Assert.Single(handler.Requests).RequestUri!.ToString());
+    }
+
     [Theory]
-    [InlineData("French", "Spanish")]
-    [InlineData("English", "German")]
+    [InlineData("Klingon", "Spanish")]
+    [InlineData("English", "Klingon")]
     [InlineData("", "English")]
     [InlineData("English", "")]
     [InlineData("en", "es")]

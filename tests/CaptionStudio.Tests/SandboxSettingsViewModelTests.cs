@@ -15,7 +15,8 @@ namespace CaptionStudio.Tests;
 public class SandboxSettingsViewModelTests
 {
     private const string Checking = "Checking…";
-    private const string CreateFirst = "Create a sandbox in Sandboxie-Plus first.";
+    private const string CreateFirst = "There is no sandbox yet. Open Sandboxie-Plus, choose Sandbox, then Create New Box, then press Look again here.";
+    private const string NotSetUp = "Sandboxie-Plus is not set up yet. Open it once from the Start menu and finish its setup, then press Look again.";
     private const string Choose = "Choose a sandbox.";
     private const string SaveFailed = "The settings could not be saved.";
 
@@ -98,7 +99,7 @@ public class SandboxSettingsViewModelTests
 
         await vm.RefreshAsync();
 
-        Assert.Equal("Sandboxie.ini could not be read.", vm.Message);
+        Assert.Equal(NotSetUp, vm.Message);
         Assert.Empty(vm.Names);
         Assert.False(vm.SaveCommand.CanExecute(null));
     }
@@ -279,6 +280,66 @@ public class SandboxSettingsViewModelTests
         Assert.Equal(Choose, vm.Message);
     }
 
+    [Fact]
+    public async Task UseAsync_WithoutEarlierDiscovery_SavesSelectsAndRefreshes()
+    {
+        var (config, worker) = NewConfig("Old");
+        var store = new FakeConfigStore();
+        var discovery = new FakeDiscovery(() => Found("New"));
+        var vm = NewViewModel(config, worker, store, discovery);
+
+        Assert.True(await vm.UseAsync("New"));
+
+        Assert.Equal("New", worker.SandboxName);
+        Assert.Equal("New", vm.SavedName);
+        Assert.Equal("New", vm.SelectedName);
+        Assert.Equal(1, store.SaveCount);
+        Assert.Equal(1, discovery.CallCount);
+        Assert.Equal(["New"], vm.Names);
+        Assert.False(vm.IsSaving);
+    }
+
+    [Fact]
+    public async Task UseAsync_DisplayNamesContainNewNameWhenSelectionChanges()
+    {
+        var (config, worker) = NewConfig("Old");
+        var store = new FakeConfigStore();
+        var discovery = new FakeDiscovery(() => Found("New"));
+        var vm = NewViewModel(config, worker, store, discovery);
+        bool newNameWasDisplayed = false;
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(SandboxSettingsViewModel.SelectedName)
+                && vm.SelectedName == "New")
+            {
+                newNameWasDisplayed = vm.DisplayNames.Contains("New");
+            }
+        };
+
+        Assert.True(await vm.UseAsync("New"));
+
+        Assert.True(newNameWasDisplayed);
+    }
+
+    [Fact]
+    public async Task UseAsync_FailedSave_RestoresOldNameAndShowsFailure()
+    {
+        var (config, worker) = NewConfig("Old");
+        var store = new FakeConfigStore { FailSave = true };
+        var discovery = new FakeDiscovery(() => Found("New"));
+        var vm = NewViewModel(config, worker, store, discovery);
+
+        Assert.False(await vm.UseAsync("New"));
+
+        Assert.Equal("Old", worker.SandboxName);
+        Assert.Equal("Old", vm.SavedName);
+        Assert.Equal("Old", vm.SelectedName);
+        Assert.Equal(1, store.SaveCount);
+        Assert.Equal(0, discovery.CallCount);
+        Assert.Equal(SaveFailed, vm.Message);
+        Assert.False(vm.IsSaving);
+    }
+
     // ---- SettingsViewModel integration ----
 
     [Fact]
@@ -361,7 +422,7 @@ public class SandboxSettingsViewModelTests
         new(
             new ComponentInfo(true, @"X:\Win\System32\LiveCaptions.exe", "1.0", "Live Captions was found."),
             new ComponentInfo(true, @"X:\Apps\Sandboxie-Plus\Start.exe", "1.0", "Sandboxie-Plus was found."),
-            new SandboxList(false, [], "Sandboxie.ini could not be read."));
+            new SandboxList(false, [], NotSetUp));
 
     private static async Task<int> RefreshOnDedicatedThread(SandboxSettingsViewModel vm)
     {

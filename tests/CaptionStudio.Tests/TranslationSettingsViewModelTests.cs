@@ -80,6 +80,82 @@ public class TranslationSettingsViewModelTests
         Assert.Contains("translation-en-es", secrets.GetNames);
     }
 
+    [Theory]
+    [InlineData(TranslationDirection.EnglishToSpanish, "English → Portuguese",
+        "Good morning, how can I help you?", "English", "Portuguese")]
+    [InlineData(TranslationDirection.SpanishToEnglish, "Portuguese → English",
+        "Bom dia, em que posso ajudar?", "Portuguese", "English")]
+    public async Task TestAsync_ConfiguredEnglishPortuguese_UsesConfiguredLanguages(
+        TranslationDirection direction,
+        string title,
+        string text,
+        string source,
+        string target)
+    {
+        AppConfig config = NewConfig();
+        config.FirstLanguage = "en-US";
+        config.SecondLanguage = "pt-BR";
+        var provider = new FakeTranslationProvider();
+        WorkerConfiguration worker = config.TranslationWorkers.First(
+            candidate => candidate.Direction == direction);
+        var vm = NewViewModel(config: config, worker: worker, provider: provider);
+        vm.BaseUrl = "https://example.com/v1";
+        vm.Model = "gpt-test";
+        vm.NewApiKey = TypedKey;
+
+        Assert.Equal(title, vm.Title);
+        await vm.TestAsync();
+
+        Assert.Equal(text, provider.LastRequest!.Text);
+        Assert.Equal(source, provider.LastRequest.SourceLanguage);
+        Assert.Equal(target, provider.LastRequest.TargetLanguage);
+    }
+
+    [Fact]
+    public void RefreshLanguages_ConfigChanged_RaisesTitleAndUsesNewPair()
+    {
+        AppConfig config = NewConfig();
+        config.FirstLanguage = "en-US";
+        config.SecondLanguage = "es-MX";
+        var vm = NewViewModel(config: config);
+        int titleChanges = 0;
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(TranslationSettingsViewModel.Title))
+            {
+                titleChanges++;
+            }
+        };
+
+        config.SecondLanguage = "pt-BR";
+        vm.RefreshLanguages();
+
+        Assert.Equal("English → Portuguese", vm.Title);
+        Assert.Equal(1, titleChanges);
+    }
+
+    [Theory]
+    [InlineData(null, "pt-BR")]
+    [InlineData("en-US", null)]
+    [InlineData("unknown", "es-MX")]
+    [InlineData("en-US", "en-GB")]
+    public void PairFor_MissingOrSameLanguage_UsesEnglishAndSpanish(string? first, string? second)
+    {
+        var pair = CaptionLanguages.PairFor(first, second);
+
+        Assert.Equal("en-US", pair.First.Code);
+        Assert.Equal("es-MX", pair.Second.Code);
+    }
+
+    [Fact]
+    public void TestSentence_AllLanguages_HasText()
+    {
+        foreach (CaptionLanguage language in CaptionLanguages.All)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(CaptionLanguages.TestSentence(language)), language.Code);
+        }
+    }
+
     [Fact]
     public void Constructor_StoredKeyPresent_HasStoredKeyTrue()
     {

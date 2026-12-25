@@ -15,7 +15,7 @@ namespace CaptionStudio.App.ViewModels;
 public sealed class SandboxSettingsViewModel : ViewModelBase
 {
     private const string CheckingMessage = "Checking…";
-    private const string CreateSandboxMessage = "Create a sandbox in Sandboxie-Plus first.";
+    private const string CreateSandboxMessage = "There is no sandbox yet. Open Sandboxie-Plus, choose Sandbox, then Create New Box, then press Look again here.";
     private const string ChooseSandboxMessage = "Choose a sandbox.";
     private const string SavedMessage = "Saved.";
     private const string SaveFailedMessage = "The settings could not be saved.";
@@ -102,6 +102,9 @@ public sealed class SandboxSettingsViewModel : ViewModelBase
             }
         }
     }
+
+    /// <summary>The sandbox name currently saved for the worker.</summary>
+    public string? SavedName => _worker.SandboxName;
 
     /// <summary>Status or explanation text for the sandbox settings.</summary>
     public string Message
@@ -214,6 +217,41 @@ public sealed class SandboxSettingsViewModel : ViewModelBase
             IsSaving = false;
             _saveCommand.RaiseCanExecuteChanged();
         }
+    }
+
+    /// <summary>Saves and selects a sandbox without requiring an earlier discovery.</summary>
+    public async Task<bool> UseAsync(string name)
+    {
+        if (IsSaving)
+        {
+            return false;
+        }
+
+        IsSaving = true;
+        Message = string.Empty;
+        string? oldName = _worker.SandboxName;
+        try
+        {
+            _worker.SandboxName = name;
+            UpdateDisplayNames();
+            await _configStore.SaveAsync(_config);
+            SelectedName = name;
+        }
+        catch
+        {
+            _worker.SandboxName = oldName;
+            SelectedName = oldName;
+            Message = SaveFailedMessage;
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            _saveCommand.RaiseCanExecuteChanged();
+        }
+
+        await RefreshAsync();
+        return true;
     }
 
     private bool CanSave() =>

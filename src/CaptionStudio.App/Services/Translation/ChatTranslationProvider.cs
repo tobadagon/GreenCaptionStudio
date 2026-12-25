@@ -25,7 +25,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider
     private const string CannotConnectError = "Could not connect to the translation service.";
     private const string TimedOutError = "The translation service timed out.";
     private const string KeyRejectedError = "The API key was rejected.";
-    private const string NotFoundError = "The model or address was not found.";
+    private const string NotFoundError = "The model or address was not found. Check that the model name is exactly the one your service shows.";
     private const string TooManyRequestsError = "Too many requests. Please try again later.";
     private const string UnreadableReplyError = "The service returned an unreadable reply.";
 
@@ -69,10 +69,11 @@ public sealed class ChatTranslationProvider : ITranslationProvider
 
         using var timeoutCts = new CancellationTokenSource(options.Timeout);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        var symbolDelimited = options.PromptTemplate.Contains("🔤", StringComparison.Ordinal);
 
         try
         {
-            using var message = BuildRequest(request);
+            using var message = BuildRequest(request, symbolDelimited);
             using var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -81,7 +82,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider
             }
 
             var body = await response.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
-            return ParseReply(body);
+            return ParseReply(body, symbolDelimited);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -100,20 +101,22 @@ public sealed class ChatTranslationProvider : ITranslationProvider
         }
     }
 
-    private HttpRequestMessage BuildRequest(TranslationRequest request)
+    private HttpRequestMessage BuildRequest(TranslationRequest request, bool symbolDelimited)
     {
         var systemPrompt = options.PromptTemplate
             .Replace("{source}", request.SourceLanguage)
             .Replace("{target}", request.TargetLanguage);
 
+        string Wrap(string text) => symbolDelimited ? "🔤 " + text + " 🔤" : text;
+
         var messages = new List<ChatMessage> { new("system", systemPrompt) };
         foreach (var item in request.Context)
         {
-            messages.Add(new ChatMessage("user", item.Source));
+            messages.Add(new ChatMessage("user", Wrap(item.Source)));
             messages.Add(new ChatMessage("assistant", item.Translation));
         }
 
-        messages.Add(new ChatMessage("user", request.Text));
+        messages.Add(new ChatMessage("user", Wrap(request.Text)));
 
         var payload = new ChatRequest(options.Model, options.Temperature, false, messages);
         var json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -135,7 +138,10 @@ public sealed class ChatTranslationProvider : ITranslationProvider
     {
         // Works with or without a trailing slash on the base URL.
         var trimmed = options.BaseUrl.ToString().TrimEnd('/');
-        return new Uri(trimmed + "/chat/completions", UriKind.Absolute);
+        var suffix = options.BaseUrl.AbsolutePath == "/"
+            ? "/v1/chat/completions"
+            : "/chat/completions";
+        return new Uri(trimmed + suffix, UriKind.Absolute);
     }
 
     private static string DescribeStatus(HttpStatusCode status) => status switch
@@ -146,7 +152,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider
         _ => $"The service returned status {(int)status}.",
     };
 
-    private static TranslationResult ParseReply(string body)
+    private static TranslationResult ParseReply(string body, bool symbolDelimited)
     {
         JsonDocument document;
         try
@@ -172,7 +178,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider
                     return TranslationResult.Fail(UnreadableReplyError);
                 }
 
-                var text = RemoveReasoning(content.GetString()!);
+                var text = RemoveReasoning(content.GetString()!, symbolDelimited);
                 return string.IsNullOrEmpty(text)
                     ? TranslationResult.Fail(UnreadableReplyError)
                     : TranslationResult.Ok(text);
@@ -200,7 +206,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider
     /// afterwards means the reasoning was cut off, so the method returns
     /// null and the caller fails the reply. The result is trimmed.
     /// </summary>
-    private static string? RemoveReasoning(string content)
+    private static string? RemoveReasoning(string content, bool symbolDelimited)
     {
         var text = ThinkBlockPattern.Replace(content, string.Empty);
 
@@ -213,6 +219,11 @@ public sealed class ChatTranslationProvider : ITranslationProvider
         if (text.Contains(OpenThinkTag, StringComparison.OrdinalIgnoreCase))
         {
             return null;
+        }
+
+        if (symbolDelimited)
+        {
+            text = text.Replace("🔤", string.Empty);
         }
 
         return text.Trim();

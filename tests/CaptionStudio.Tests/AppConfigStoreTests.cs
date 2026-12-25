@@ -55,6 +55,8 @@ public sealed class AppConfigStoreTests : IDisposable
         var config = store.Load();
 
         Assert.Equal(2, config.TranslationWorkers.Count);
+        Assert.Equal("en-US", config.FirstLanguage);
+        Assert.Equal("es-MX", config.SecondLanguage);
         Assert.False(File.Exists(ConfigPath));
         Assert.Empty(Directory.GetFileSystemEntries(_directory));
     }
@@ -75,6 +77,8 @@ public sealed class AppConfigStoreTests : IDisposable
     {
         var store = new AppConfigStore(_directory);
         var config = AppConfig.CreateDefault(_directory);
+        config.FirstLanguage = "en-GB";
+        config.SecondLanguage = "fr-FR";
 
         config.TranslationWorkers.Single(w => w.Id == "es-en").SandboxName = "MySandbox";
 
@@ -91,6 +95,8 @@ public sealed class AppConfigStoreTests : IDisposable
 
         var reloaded = new AppConfigStore(_directory).Load();
 
+        Assert.Equal("en-GB", reloaded.FirstLanguage);
+        Assert.Equal("fr-FR", reloaded.SecondLanguage);
         var spanishToEnglish = reloaded.TranslationWorkers.Single(w => w.Id == "es-en");
         Assert.Equal("MySandbox", spanishToEnglish.SandboxName);
 
@@ -103,6 +109,23 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Equal(30, englishToSpanish.Translation.TimeoutSeconds);
         Assert.Equal(TranslationServiceKind.Google, englishToSpanish.Translation.Service);
         Assert.True(englishToSpanish.Translation.IsConfigured);
+    }
+
+    [Fact]
+    public async Task Load_ReplacesPreviousDefaultPromptAndKeepsCustomPrompt()
+    {
+        var store = new AppConfigStore(_directory);
+        var config = AppConfig.CreateDefault(_directory);
+        config.TranslationWorkers[0].Translation.PromptTemplate = ChatProviderOptions.PreviousDefaultPromptTemplate;
+        config.TranslationWorkers[1].Translation.PromptTemplate = "Custom prompt";
+        await store.SaveAsync(config);
+        var saved = File.ReadAllText(ConfigPath);
+
+        var loaded = store.Load();
+
+        Assert.Equal(ChatProviderOptions.DefaultPromptTemplate, loaded.TranslationWorkers[0].Translation.PromptTemplate);
+        Assert.Equal("Custom prompt", loaded.TranslationWorkers[1].Translation.PromptTemplate);
+        Assert.Equal(saved, File.ReadAllText(ConfigPath));
     }
 
     [Fact]
@@ -251,6 +274,8 @@ public sealed class AppConfigStoreTests : IDisposable
         var config = new AppConfigStore(_directory).Load();
 
         var worker = Assert.Single(config.TranslationWorkers);
+        Assert.Equal("en-US", config.FirstLanguage);
+        Assert.Equal("es-MX", config.SecondLanguage);
         Assert.Equal("en-es", worker.Id);
         Assert.NotNull(worker.Translation);
         Assert.Equal(string.Empty, worker.Translation.BaseUrl);

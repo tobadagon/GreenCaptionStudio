@@ -54,6 +54,7 @@ public class LiveCaptionsEngineTests
     [InlineData("en-US", "es-MX", "English")]
     [InlineData("es-MX", "en-US", "Spanish")]
     [InlineData("en-US", null, "English")]
+    [InlineData("fr-FR", "de-DE", "French")]
     public void Start_LanguageMismatchOutsideSandbox_ThrowsNamedMessageAndNeverWrites(
         string requested,
         string? current,
@@ -81,6 +82,32 @@ public class LiveCaptionsEngineTests
         Assert.Equal(Pid, f.Engine.Start());
 
         Assert.Empty(f.Languages.Writes);
+        Assert.Single(f.Starter.Calls);
+    }
+
+    [Fact]
+    public void Start_SandboxSamePrimaryDifferentTag_ReplacesLanguage()
+    {
+        var f = new Fixture(sandboxed: true, actualSandboxed: true, language: "es-MX");
+        f.Languages.Current = "es-ES";
+
+        Assert.Equal(Pid, f.Engine.Start());
+
+        Assert.Equal(["es-MX"], f.Languages.Writes);
+        Assert.Equal(2, f.Languages.ReadCount);
+        Assert.Single(f.Starter.Calls);
+    }
+
+    [Fact]
+    public void Start_SandboxExactLanguageIgnoringCase_WritesNothing()
+    {
+        var f = new Fixture(sandboxed: true, actualSandboxed: true, language: English);
+        f.Languages.Current = "EN-us";
+
+        Assert.Equal(Pid, f.Engine.Start());
+
+        Assert.Empty(f.Languages.Writes);
+        Assert.Equal(1, f.Languages.ReadCount);
         Assert.Single(f.Starter.Calls);
     }
 

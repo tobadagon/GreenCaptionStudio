@@ -151,7 +151,7 @@
                     </Border.Style>
                     <StackPanel>
                         <TextBlock Text="Sandbox" Style="{StaticResource SectionTitleText}" />
-                        <TextBlock Text="Spanish captions run in their own sandbox, so that both languages can listen at the same time. Use a sandbox that no other caption program uses."
+                        <TextBlock Text="The second language runs in its own sandbox, so that both languages can listen at the same time. Use a sandbox that no other caption program uses."
                                    Style="{StaticResource MutedText}"
                                    Margin="0,6,0,0"
                                    TextWrapping="Wrap" />

@@ -62,6 +62,14 @@ public sealed class CaptionSessionFactory
     /// <summary>Creates a new session without starting either worker.</summary>
     public ICaptionSession Create()
     {
+        CaptionLanguage? first = CaptionLanguages.Find(_config.FirstLanguage);
+        CaptionLanguage? second = CaptionLanguages.Find(_config.SecondLanguage);
+        if (first is null || second is null ||
+            string.Equals(first.Language, second.Language, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Choose two different languages first.");
+        }
+
         WorkerConfiguration englishWorker = Worker(TranslationDirection.EnglishToSpanish);
         WorkerConfiguration spanishWorker = Worker(TranslationDirection.SpanishToEnglish);
         EnvironmentReport environment = _discovery.Discover();
@@ -84,7 +92,8 @@ public sealed class CaptionSessionFactory
 
         if (!environment.Sandboxes.IsReadable)
         {
-            throw new InvalidOperationException(environment.Sandboxes.Detail);
+            throw new InvalidOperationException(
+                "Sandboxie-Plus is not set up yet. Open it once from the Start menu, then choose a sandbox in Settings.");
         }
 
         if (!environment.Sandboxes.Names.Contains(sandboxName))
@@ -105,14 +114,14 @@ public sealed class CaptionSessionFactory
             _starter,
             _appPath,
             ConversationTracker.EnglishWorkerId,
-            "en-US",
+            first.Code,
             sandboxieStartPath: null,
             sandboxName: null);
         var spanishLauncher = new WorkerLauncher(
             _starter,
             _appPath,
             ConversationTracker.SpanishWorkerId,
-            "es-MX",
+            second.Code,
             environment.SandboxiePlus.Path,
             sandboxName);
 
@@ -130,27 +139,27 @@ public sealed class CaptionSessionFactory
         var englishToSpanish = new TranslationPipeline(
             englishProvider,
             new TranslationPipelineOptions(
-                "English",
-                "Spanish",
+                first.TranslationName,
+                second.TranslationName,
                 englishWorker.Translation.ContextSize));
         var spanishToEnglish = new TranslationPipeline(
             spanishProvider,
             new TranslationPipelineOptions(
-                "Spanish",
-                "English",
+                second.TranslationName,
+                first.TranslationName,
                 spanishWorker.Translation.ContextSize));
 
         var englishPreview = new PreviewTranslator(
             englishProvider,
-            "English",
-            "Spanish",
+            first.TranslationName,
+            second.TranslationName,
             _time,
             TimeSpan.FromMilliseconds(700),
             TimeSpan.FromSeconds(5));
         var spanishPreview = new PreviewTranslator(
             spanishProvider,
-            "Spanish",
-            "English",
+            second.TranslationName,
+            first.TranslationName,
             _time,
             TimeSpan.FromMilliseconds(700),
             TimeSpan.FromSeconds(5));
@@ -160,7 +169,9 @@ public sealed class CaptionSessionFactory
             spanishSource,
             englishToSpanish,
             spanishToEnglish,
-            new ConversationTracker(),
+            first.Language == "en" && second.Language == "es"
+                ? new ConversationTracker()
+                : new ConversationTracker(LanguageScorer.TryCreate(first.Language, second.Language)),
             _time,
             TickInterval,
             englishPreview,
@@ -217,6 +228,15 @@ public sealed class CaptionSessionFactory
         };
     }
 
-    private static InvalidOperationException TranslationProblem(WorkerConfiguration worker) =>
-        new($"Set up the translation for {worker.DisplayName} in Settings first.");
+    private InvalidOperationException TranslationProblem(WorkerConfiguration worker)
+    {
+        var (first, second) = CaptionLanguages.PairFor(_config.FirstLanguage, _config.SecondLanguage);
+        var (source, target) = worker.Direction switch
+        {
+            TranslationDirection.EnglishToSpanish => (first, second),
+            TranslationDirection.SpanishToEnglish => (second, first),
+            _ => throw new InvalidOperationException("Unknown translation direction."),
+        };
+        return new($"Set up the translation for {source.ShortName} → {target.ShortName} in Settings first.");
+    }
 }

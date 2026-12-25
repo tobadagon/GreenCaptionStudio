@@ -19,6 +19,7 @@ public sealed class ConversationEntryViewModel : ViewModelBase
     private bool _hasSentences;
     private string _liveText = string.Empty;
     private string _liveTranslation = string.Empty;
+    private string? _languageLabel;
 
     public ConversationEntryViewModel(SpokenLanguage language, string original, DateTime completedAtUtc)
     {
@@ -56,12 +57,16 @@ public sealed class ConversationEntryViewModel : ViewModelBase
     public DateTime CompletedAtUtc { get; }
 
     /// <summary>The spoken language as shown in the UI ("English" or "Spanish").</summary>
-    public string LanguageLabel => Language switch
+    public string LanguageLabel
     {
-        SpokenLanguage.English => "English",
-        SpokenLanguage.Spanish => "Spanish",
-        _ => Language.ToString(),
-    };
+        get => _languageLabel ?? Language switch
+        {
+            SpokenLanguage.English => "English",
+            SpokenLanguage.Spanish => "Spanish",
+            _ => Language.ToString(),
+        };
+        init => _languageLabel = value;
+    }
 
     /// <summary>When the block started, as local time HH:mm:ss (invariant culture).</summary>
     public string TimeText =>

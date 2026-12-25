@@ -11,13 +11,17 @@ public sealed class LiveSessionViewModel : ViewModelBase
 {
     private bool _isCaptionsOnly;
 
-    public LiveSessionViewModel(ConversationViewModel conversation, SessionViewModel session)
+    public LiveSessionViewModel(
+        ConversationViewModel conversation,
+        SessionViewModel session,
+        LanguagePairViewModel? languages = null)
     {
         ArgumentNullException.ThrowIfNull(conversation);
         ArgumentNullException.ThrowIfNull(session);
 
         Conversation = conversation;
         Session = session;
+        Languages = languages;
         ToggleCaptionsOnlyCommand = new RelayCommand(() => IsCaptionsOnly = !IsCaptionsOnly);
     }
 
@@ -26,6 +30,9 @@ public sealed class LiveSessionViewModel : ViewModelBase
 
     /// <summary>The one caption session shared by the shell and Diagnostics.</summary>
     public SessionViewModel Session { get; }
+
+    /// <summary>The optional language pair used by the Live Session page.</summary>
+    public LanguagePairViewModel? Languages { get; }
 
     /// <summary>Whether only the caption area is visible.</summary>
     public bool IsCaptionsOnly

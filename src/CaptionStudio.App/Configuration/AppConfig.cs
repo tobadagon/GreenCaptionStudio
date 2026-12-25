@@ -18,6 +18,12 @@ public sealed class AppConfig
     /// <summary>General application settings.</summary>
     public GeneralSettings General { get; set; } = new();
 
+    /// <summary>Language heard on this computer.</summary>
+    public string FirstLanguage { get; set; } = "en-US";
+
+    /// <summary>Language heard in the sandbox.</summary>
+    public string SecondLanguage { get; set; } = "es-MX";
+
     /// <summary>
     /// Creates the default configuration. Paths are computed but nothing is
     /// written to disk until the configuration is explicitly saved.

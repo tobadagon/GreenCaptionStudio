@@ -6,7 +6,7 @@
         FontFamily="Segoe UI"
         Background="{StaticResource Brush.WindowBackground}"
         Foreground="{StaticResource Brush.TextPrimary}"
-        Icon="pack://application:,,,/CaptionStudio.App;component/Resources/gcs.ico">
+        Icon="pack://application:,,,/GreenCaptionStudio;component/Resources/gcs.ico">
     <Window.Style>
         <Style TargetType="Window">
             <Setter Property="MinWidth" Value="1080" />

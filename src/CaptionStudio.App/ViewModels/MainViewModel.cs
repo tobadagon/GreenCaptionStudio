@@ -21,7 +21,8 @@ public sealed class MainViewModel : ViewModelBase
         IClipboardService clipboard,
         Func<ICaptionSession>? createSession,
         string unavailableReason,
-        Action<Action> post)
+        Action<Action> post,
+        Func<SessionViewModel, ConversationViewModel, LanguagePairViewModel>? createLanguages = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(discovery);
@@ -33,7 +34,8 @@ public sealed class MainViewModel : ViewModelBase
         var conversation = new ConversationViewModel(clipboard);
         Session = new SessionViewModel(conversation, createSession, unavailableReason, post);
 
-        LiveSession = new LiveSessionViewModel(conversation, Session);
+        LanguagePairViewModel? languages = createLanguages?.Invoke(Session, conversation);
+        LiveSession = new LiveSessionViewModel(conversation, Session, languages);
         var diagnosticsViewModel = new DiagnosticsViewModel(Session, discovery);
         Diagnostics = diagnosticsViewModel;
 

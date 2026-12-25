@@ -82,8 +82,8 @@ public sealed class GoogleFreeTranslationProvider : ITranslationProvider
             return TranslationResult.Ok(string.Empty);
         }
 
-        string? sourceCode = ResolveLanguageCode(request.SourceLanguage);
-        string? targetCode = ResolveLanguageCode(request.TargetLanguage);
+        string? sourceCode = CaptionLanguages.GoogleCode(request.SourceLanguage);
+        string? targetCode = CaptionLanguages.GoogleCode(request.TargetLanguage);
         if (sourceCode is null || targetCode is null)
         {
             return TranslationResult.Fail(UnsupportedLanguageError);
@@ -125,26 +125,6 @@ public sealed class GoogleFreeTranslationProvider : ITranslationProvider
             cancellationToken.ThrowIfCancellationRequested();
             return TranslationResult.Fail(CannotConnectError);
         }
-    }
-
-    /// <summary>
-    /// Maps a display language name to the endpoint's language code, ignoring
-    /// case. Only English ("en") and Spanish ("es") are supported; any
-    /// other name returns null.
-    /// </summary>
-    private static string? ResolveLanguageCode(string language)
-    {
-        if (string.Equals(language, "English", StringComparison.OrdinalIgnoreCase))
-        {
-            return "en";
-        }
-
-        if (string.Equals(language, "Spanish", StringComparison.OrdinalIgnoreCase))
-        {
-            return "es";
-        }
-
-        return null;
     }
 
     private static HttpRequestMessage BuildRequest(string text, string sourceCode, string targetCode)

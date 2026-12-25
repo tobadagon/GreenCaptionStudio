@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CaptionStudio.App.Services.Abstractions;
+using CaptionStudio.App.Services.Translation;
 
 namespace CaptionStudio.App.Configuration;
 
@@ -73,6 +74,14 @@ public sealed class AppConfigStore : IConfigStore
             // falling back, so the user's settings are not silently lost.
             PreserveDamagedFile();
             return AppConfig.CreateDefault(DataDirectory);
+        }
+
+        foreach (var worker in config.TranslationWorkers)
+        {
+            if (worker.Translation.PromptTemplate == ChatProviderOptions.PreviousDefaultPromptTemplate)
+            {
+                worker.Translation.PromptTemplate = ChatProviderOptions.DefaultPromptTemplate;
+            }
         }
 
         return config;

@@ -73,12 +73,22 @@ public sealed class LanguagePicker
     // sentence and must not count against this one.
     private const int CompletionTailMs = 500;
 
-    private readonly RecognizerEvidence _english = new(SpokenLanguage.English);
-    private readonly RecognizerEvidence _spanish = new(SpokenLanguage.Spanish);
+    private readonly Func<string, SpokenLanguage, int> _score;
+    private readonly RecognizerEvidence _english;
+    private readonly RecognizerEvidence _spanish;
 
     /// <summary>Initializes a new <see cref="LanguagePicker"/> in automatic mode.</summary>
     public LanguagePicker()
+        : this(LanguageWords.Score)
     {
+    }
+
+    /// <summary>Initializes a new <see cref="LanguagePicker"/> with a scoring function.</summary>
+    internal LanguagePicker(Func<string, SpokenLanguage, int> score)
+    {
+        _score = score;
+        _english = new RecognizerEvidence(SpokenLanguage.English, score);
+        _spanish = new RecognizerEvidence(SpokenLanguage.Spanish, score);
         Mode = LanguageMode.Automatic;
     }
 
@@ -139,7 +149,7 @@ public sealed class LanguagePicker
             (DateTime start, DateTime end) = WindowFor(history, before, before + words, nowUtc);
             before += words;
 
-            int ownScore = LanguageWords.Score(segment.Text, recognizer);
+            int ownScore = _score(segment.Text, recognizer);
             int otherScore = other.SumDeltasBetween(
                 start.AddMilliseconds(-EvidenceWindowMs),
                 end.AddMilliseconds(CompletionTailMs));
@@ -233,10 +243,14 @@ internal sealed class RecognizerEvidence
     private readonly List<(DateTime TimeUtc, int Delta)> _deltas = [];
     private readonly List<(DateTime TimeUtc, int Words)> _history = [];
     private readonly SpokenLanguage _recognizer;
+    private readonly Func<string, SpokenLanguage, int> _score;
 
-    internal RecognizerEvidence(SpokenLanguage recognizer)
+    internal RecognizerEvidence(
+        SpokenLanguage recognizer,
+        Func<string, SpokenLanguage, int> score)
     {
         _recognizer = recognizer;
+        _score = score;
     }
 
     /// <summary>The running total: completed segments plus the pending text, scored for this recognizer.</summary>
@@ -263,11 +277,11 @@ internal sealed class RecognizerEvidence
         int total = oldTotal;
         foreach (CaptionSegment segment in update.Completed)
         {
-            total += LanguageWords.Score(segment.Text, _recognizer);
+            total += _score(segment.Text, _recognizer);
         }
 
-        total += LanguageWords.Score(update.PendingText, _recognizer)
-               - LanguageWords.Score(PendingText, _recognizer);
+        total += _score(update.PendingText, _recognizer)
+               - _score(PendingText, _recognizer);
 
         if (total != oldTotal)
         {

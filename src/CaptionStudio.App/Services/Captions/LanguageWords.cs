@@ -130,6 +130,55 @@ internal static class LanguageWords
     // accents and case are ignored on BOTH sides of every comparison.
     private static readonly HashSet<string> EnglishLookup = BuildLookup(English);
     private static readonly HashSet<string> SpanishLookup = BuildLookup(Spanish);
+    private static readonly HashSet<string> EnglishLookupWithExtras =
+        BuildLookup(English.Concat(LanguageWordLists.EnglishExtra));
+    private static readonly HashSet<string> SpanishLookupWithExtras =
+        BuildLookup(Spanish.Concat(LanguageWordLists.SpanishExtra));
+    private static readonly HashSet<string> PortugueseLookup = BuildLookup(LanguageWordLists.Portuguese);
+    private static readonly HashSet<string> FrenchLookup = BuildLookup(LanguageWordLists.French);
+    private static readonly HashSet<string> GermanLookup = BuildLookup(LanguageWordLists.German);
+    private static readonly HashSet<string> ItalianLookup = BuildLookup(LanguageWordLists.Italian);
+    private static readonly HashSet<string> DanishLookup = BuildLookup(LanguageWordLists.Danish);
+
+    internal static IReadOnlySet<string>? LookupFor(string language)
+    {
+        if (string.Equals(language, "en", StringComparison.OrdinalIgnoreCase))
+        {
+            return EnglishLookupWithExtras;
+        }
+
+        if (string.Equals(language, "es", StringComparison.OrdinalIgnoreCase))
+        {
+            return SpanishLookupWithExtras;
+        }
+
+        if (string.Equals(language, "pt", StringComparison.OrdinalIgnoreCase))
+        {
+            return PortugueseLookup;
+        }
+
+        if (string.Equals(language, "fr", StringComparison.OrdinalIgnoreCase))
+        {
+            return FrenchLookup;
+        }
+
+        if (string.Equals(language, "de", StringComparison.OrdinalIgnoreCase))
+        {
+            return GermanLookup;
+        }
+
+        if (string.Equals(language, "it", StringComparison.OrdinalIgnoreCase))
+        {
+            return ItalianLookup;
+        }
+
+        if (string.Equals(language, "da", StringComparison.OrdinalIgnoreCase))
+        {
+            return DanishLookup;
+        }
+
+        return null;
+    }
 
     private static HashSet<string> BuildLookup(IEnumerable<string> words)
     {
@@ -190,14 +239,14 @@ internal static class LanguageWords
     /// Splits text into words on everything that is not a letter or an
     /// apostrophe, so contractions stay whole ("I'm", "don't").
     /// </summary>
-    private static IEnumerable<string> SplitWords(string text)
+    internal static IEnumerable<string> SplitWords(string text)
     {
         var word = new StringBuilder();
         foreach (char c in text)
         {
-            if (char.IsLetter(c) || c == '\'')
+            if (char.IsLetter(c) || c == '\'' || c == '\u2019')
             {
-                word.Append(c);
+                word.Append(c == '\u2019' ? '\'' : c);
             }
             else if (word.Length > 0)
             {
@@ -216,7 +265,7 @@ internal static class LanguageWords
     /// The comparison form of a word: lower case with the accents removed,
     /// so "ESTÁ", "esta" and "está" all become "esta".
     /// </summary>
-    private static string ToLookupForm(string word)
+    internal static string ToLookupForm(string word)
     {
         string normalized = word.Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(word.Length);

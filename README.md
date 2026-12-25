@@ -1,13 +1,14 @@
 # Green Caption Studio (GCS)
 
-A Windows 11 desktop app that shows live captions and their translation for a conversation in
-English and Spanish. It was made for phone interpreting: both languages are listened to at the
+A Windows 11 desktop app that shows live captions and their translation for a conversation between
+two languages, for example English and Spanish. It was made for phone interpreting: both languages are listened to at the
 same time, and every sentence appears with its translation in one conversation.
 
 ## What it does
 
-- Listens to English and Spanish at the same time and picks the language of each sentence. You
-  can also choose the language yourself.
+- Listens to two languages at the same time. You choose them on the main screen.
+- Picks the language of each sentence for English, Spanish, Portuguese, French, German, Italian and
+  Danish. For Chinese, Japanese and Korean you choose the speaker yourself.
 - Shows the translation while the sentence is still being spoken.
 - Original and translation together, with copy buttons. The original can be hidden.
 - A small "captions only" window that stays on top of other windows.
@@ -15,15 +16,45 @@ same time, and every sentence appears with its translation in one conversation.
 
 The conversation is not saved. Copy what you need before you close the app.
 
-## What it needs
+## Install
 
-- Windows 11, version 22H2 or later, with Live Captions
-- The English (United States) and Spanish (Mexico) speech languages of Live Captions
-- [Sandboxie-Plus](https://github.com/sandboxie-plus/Sandboxie) with a sandbox for the Spanish
-  captions. It has its own licence; check its terms before you use it for business.
-- A translation service: an OpenAI-compatible one (on your computer or online), Google Cloud
-  Translation with your own key, or Google without a key. The last one is not an official
-  service and can stop working at any time.
+You need Windows 11, version 22H2 or later. To check, press the Windows key, type `winver` and press
+Enter.
+
+1. Download `GreenCaptionStudio-Setup` from the [Releases](../../releases) page and run it. It needs no
+   administrator rights. The file is not signed, so Windows may show a warning after a
+   download: choose **More info**, then **Run anyway**.
+2. Press **Windows + Ctrl + L** once to open Windows Live Captions. Accept what Windows asks, set it to
+   the first language you want to use, and close it.
+3. Open Green Caption Studio and go to **Settings**. "What this app needs" shows what is missing:
+   - **Speech languages:** the button opens the Windows language settings. Add the language, open its
+     language options and download *Enhanced speech recognition*.
+   - **Sandboxie-Plus:** press **Install** and allow it when Windows asks. The app then sets up its own
+     sandbox. If it cannot, it says so; see *If something does not work* below. Windows runs only one Live Captions at a time; the sandbox makes the second one possible.
+4. Choose the translation on **both** cards, one for each direction, press **Test**, then **Save**.
+5. On the main screen choose your two languages and press **Start**.
+
+## Translation services
+
+| Service | What to enter |
+|---|---|
+| Google, free | Nothing. It is not an official service and can stop working at any time. |
+| Google Cloud Translation | Your own API key |
+| [Ollama](https://ollama.com), on your computer | Address `http://127.0.0.1:11434/v1` and the model name exactly as `ollama list` shows it |
+| LM Studio, on your computer | Address `http://localhost:1234/v1` and the model name |
+| Another OpenAI-compatible service | Its address, model name and API key |
+
+## If something does not work
+
+- **"The model or address was not found":** check that the address ends with `/v1` and that the model
+  name is exact, including the part after the colon.
+- **Start is grey:** a chosen language is not installed in Windows yet. Settings shows which one.
+- **The sandbox could not be set up:** open Sandboxie-Plus once from the Start menu, go through its
+  setup, then press **Set up for me** in the app.
+- **No captions:** close other programs that use Windows Live Captions.
+
+Sandboxie-Plus is a separate program with its own licence. Check its terms before you use it for
+business.
 
 ## Privacy
 
@@ -46,5 +77,5 @@ The app uses no NuGet packages. Only the tests do.
 
 ## Status
 
-Early version, tested on one computer so far. Not made by or connected with Microsoft, Google or
+Early version. Live tests so far were made with English and Spanish. Not made by or connected with Microsoft, Google or
 Sandboxie-Plus.

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows.Input;
 using CaptionStudio.App.Models;
 using CaptionStudio.App.Services.Abstractions;
+using CaptionStudio.App.Services.Setup;
 using CaptionStudio.App.ViewModels;
 using Xunit;
 
@@ -52,6 +53,59 @@ public class RequirementsViewModelTests
             vm.Items[2].Detail);
         Assert.Equal("Sandboxie detail", vm.Items[3].Detail);
         Assert.Equal("Website", vm.Items[3].WebsiteText);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_ConfiguredPairChecksExactLanguageCodes()
+    {
+        var vm = NewViewModel(
+            new FakeDiscovery(() => Report(true, true, "EN-us", "PT-br")),
+            readLanguages: () => (Language("en-US"), Language("pt-BR")));
+
+        await vm.RefreshAsync();
+
+        Assert.Equal("English speech", vm.Items[1].Name);
+        Assert.Equal("Portuguese speech", vm.Items[2].Name);
+        Assert.True(vm.Items[1].IsReady);
+        Assert.True(vm.Items[2].IsReady);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_ConfiguredPairShowsMissingNameAndDetail()
+    {
+        var vm = NewViewModel(
+            new FakeDiscovery(() => Report(true, true, "en-US")),
+            readLanguages: () => (Language("en-US"), Language("pt-BR")));
+
+        await vm.RefreshAsync();
+
+        Assert.True(vm.Items[1].IsReady);
+        Assert.False(vm.Items[2].IsReady);
+        Assert.Equal(
+            "In Windows, add Portuguese (Brazil), open its language options and download Enhanced speech recognition.",
+            vm.Items[2].Detail);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_ConfiguredPairNamesChangeAfterRefresh()
+    {
+        string first = "en-US";
+        string second = "es-MX";
+        var vm = NewViewModel(
+            new FakeDiscovery(() => Report(true, true, "en-US", "es-MX", "pt-BR")),
+            readLanguages: () => (Language(first), Language(second)));
+        await vm.RefreshAsync();
+
+        first = "pt-BR";
+        second = "fr-FR";
+        await vm.RefreshAsync();
+
+        Assert.Equal("Portuguese speech", vm.Items[1].Name);
+        Assert.Equal("French speech", vm.Items[2].Name);
+        Assert.Equal("Installed.", vm.Items[1].Detail);
+        Assert.Equal(
+            "In Windows, add French (France), open its language options and download Enhanced speech recognition.",
+            vm.Items[2].Detail);
     }
 
     [Fact]
@@ -181,6 +235,7 @@ public class RequirementsViewModelTests
         await started.Task;
 
         Assert.True(vm.IsBusy);
+        Assert.False(vm.IsInstalling);
         Assert.False(vm.RefreshCommand.CanExecute(null));
         AssertButtonsDisabled(vm);
         gate.SetResult(true);
@@ -210,6 +265,68 @@ public class RequirementsViewModelTests
         gate.SetResult(true);
         await action;
         Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task IsInstalling_TracksInstallAndRefreshAndClearsAfterFailure()
+    {
+        var discovery = new FakeDiscovery(() => Report(false, false));
+        var installer = new FakeInstaller { InstallOutcome = InstallResult.Failed };
+        var vm = NewViewModel(discovery, installer);
+        await vm.RefreshAsync();
+
+        var installerStarted = NewSignal();
+        var installerGate = NewSignal();
+        installer.Started = installerStarted;
+        installer.Gate = installerGate;
+        var refreshStarted = NewSignal();
+        var refreshGate = NewSignal();
+        discovery.Started = refreshStarted;
+        discovery.Gate = refreshGate;
+
+        Task install = ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+        await installerStarted.Task;
+        Assert.True(vm.IsInstalling);
+
+        installerGate.SetResult(true);
+        await refreshStarted.Task;
+        Assert.True(vm.IsInstalling);
+
+        refreshGate.SetResult(true);
+        await install;
+        Assert.False(vm.IsInstalling);
+        Assert.Equal("It did not work. Try again, or use the Website button.", vm.Message);
+    }
+
+    [Fact]
+    public async Task IsInstalling_IsFalseForCheckAndTrueForUpdate()
+    {
+        var discovery = new FakeDiscovery(() => Report(true, true, "en-US", "es-MX"));
+        var installer = new FakeInstaller { CheckOutcome = InstallResult.UpdateAvailable };
+        var vm = NewViewModel(discovery, installer);
+        await vm.RefreshAsync();
+
+        var checkStarted = NewSignal();
+        var checkGate = NewSignal();
+        installer.Started = checkStarted;
+        installer.Gate = checkGate;
+        Task check = ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+        await checkStarted.Task;
+        Assert.False(vm.IsInstalling);
+        checkGate.SetResult(true);
+        await check;
+        Assert.Equal("Update", vm.Items[3].ActionText);
+
+        var updateStarted = NewSignal();
+        var updateGate = NewSignal();
+        installer.Started = updateStarted;
+        installer.Gate = updateGate;
+        Task update = ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+        await updateStarted.Task;
+        Assert.True(vm.IsInstalling);
+        updateGate.SetResult(true);
+        await update;
+        Assert.False(vm.IsInstalling);
     }
 
     [Fact]
@@ -257,16 +374,329 @@ public class RequirementsViewModelTests
         Assert.Equal(string.Empty, vm.Message);
     }
 
+    [Fact]
+    public async Task SandboxRow_UsesSavedNameCaseInsensitivelyAndDoesNotReplaceOnRefresh()
+    {
+        string savedName = "greencaptionstudio";
+        var setup = new FakeSandboxSetup();
+        var discovery = new FakeDiscovery(() => SandboxReport(true, "GreenCaptionStudio"));
+        var vm = NewViewModel(
+            discovery,
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: _ => Task.FromResult(true));
+
+        await vm.RefreshAsync();
+
+        Assert.True(vm.Items[3].IsReady);
+        Assert.Equal(0, setup.Calls);
+
+        savedName = "Missing";
+        await vm.RefreshAsync();
+
+        Assert.False(vm.Items[3].IsReady);
+        Assert.Equal("Installed, but its sandbox is not set up yet.", vm.Items[3].Detail);
+        Assert.Equal("Set up for me", vm.Items[3].ActionText);
+        Assert.Equal(0, setup.Calls);
+        Assert.Equal("Missing", savedName);
+    }
+
+    [Fact]
+    public async Task SandboxAction_SetupUsesBoxSavesAndRefreshes()
+    {
+        string savedName = "Missing";
+        string? usedName = null;
+        var setup = new FakeSandboxSetup();
+        var discovery = new FakeDiscovery(() => SandboxReport(
+            true,
+            savedName == SandboxieSetup.BoxName ? SandboxieSetup.BoxName : "Other"));
+        var vm = NewViewModel(
+            discovery,
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: name =>
+            {
+                usedName = name;
+                savedName = name;
+                return Task.FromResult(true);
+            });
+        await vm.RefreshAsync();
+
+        await ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+
+        Assert.Equal(1, setup.Calls);
+        Assert.Equal(SandboxieSetup.BoxName, usedName);
+        Assert.Equal(2, discovery.CallCount);
+        Assert.Equal("Sandboxie-Plus is ready.", vm.Message);
+        Assert.True(vm.Items[3].IsReady);
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.IsInstalling);
+    }
+
+    [Theory]
+    [InlineData(SandboxSetupResult.Failed, true, "The sandbox could not be set up. Open Sandboxie-Plus once, then press Set up for me.")]
+    [InlineData(SandboxSetupResult.Ready, false, "The settings could not be saved.")]
+    public async Task SandboxAction_SetupFailureAndSaveFailureShowExactMessages(
+        SandboxSetupResult outcome,
+        bool useResult,
+        string expectedMessage)
+    {
+        string savedName = "Missing";
+        var setup = new FakeSandboxSetup { Outcome = outcome };
+        var vm = NewViewModel(
+            new FakeDiscovery(() => SandboxReport(true, "Other")),
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: _ => Task.FromResult(useResult));
+        await vm.RefreshAsync();
+
+        await ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+
+        Assert.Equal(expectedMessage, vm.Message);
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.IsInstalling);
+    }
+
+    [Fact]
+    public async Task Refresh_BlankSavedNameRunsAutomaticSetupAtMostOnce()
+    {
+        var setup = new FakeSandboxSetup { Outcome = SandboxSetupResult.Failed };
+        string? savedName = null;
+        var vm = NewViewModel(
+            new FakeDiscovery(() => SandboxReport(true)),
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: _ => Task.FromResult(true));
+
+        await vm.RefreshAsync();
+        await vm.RefreshAsync();
+
+        Assert.Equal(1, setup.Calls);
+    }
+
+    [Theory]
+    [InlineData(InstallResult.Done)]
+    [InlineData(InstallResult.AlreadyCurrent)]
+    public async Task Install_AfterFailedAutomaticSetup_RunsSetupAgain(InstallResult result)
+    {
+        bool found = true;
+        string? savedName = null;
+        var discovery = new FakeDiscovery(() => SandboxReport(
+            found,
+            savedName == SandboxieSetup.BoxName ? SandboxieSetup.BoxName : "Other"));
+        var installer = new FakeInstaller { InstallOutcome = result };
+        var setup = new FakeSandboxSetup { Outcome = SandboxSetupResult.Failed };
+        var vm = NewViewModel(
+            discovery,
+            installer,
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: name =>
+            {
+                savedName = name;
+                return Task.FromResult(true);
+            });
+        await vm.RefreshAsync();
+        Assert.Equal(1, setup.Calls);
+
+        found = false;
+        await vm.RefreshAsync();
+        Assert.Equal("Install", vm.Items[3].ActionText);
+
+        setup.Outcome = SandboxSetupResult.Ready;
+        found = true;
+        await ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+
+        Assert.Equal(1, installer.InstallCalls);
+        Assert.Equal(2, setup.Calls);
+        Assert.True(vm.Items[3].IsReady);
+    }
+
+    [Fact]
+    public async Task Install_WithUnreadableListAndSavedOldName_RunsSetup()
+    {
+        bool found = false;
+        bool readable = false;
+        string savedName = "Old";
+        string? usedName = null;
+        var discovery = new FakeDiscovery(() => SandboxReport(
+            found,
+            readable,
+            savedName == SandboxieSetup.BoxName ? SandboxieSetup.BoxName : "Other"));
+        var installer = new FakeInstaller { InstallOutcome = InstallResult.Done };
+        var setup = new FakeSandboxSetup();
+        var vm = NewViewModel(
+            discovery,
+            installer,
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: name =>
+            {
+                usedName = name;
+                savedName = name;
+                readable = true;
+                return Task.FromResult(true);
+            });
+        await vm.RefreshAsync();
+        Assert.Equal(0, setup.Calls);
+        Assert.Equal("Install", vm.Items[3].ActionText);
+
+        found = true;
+        await ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+
+        Assert.Equal(1, installer.InstallCalls);
+        Assert.Equal(1, setup.Calls);
+        Assert.Equal(SandboxieSetup.BoxName, usedName);
+        Assert.True(vm.Items[3].IsReady);
+    }
+
+    [Theory]
+    [InlineData(InstallResult.Done)]
+    [InlineData(InstallResult.AlreadyCurrent)]
+    public async Task Install_DoneOrAlreadyCurrent_AutomaticallySetsUpMissingSandbox(InstallResult result)
+    {
+        bool found = false;
+        string savedName = "Missing";
+        string? usedName = null;
+        var discovery = new FakeDiscovery(() => SandboxReport(
+            found,
+            savedName == SandboxieSetup.BoxName ? SandboxieSetup.BoxName : "Other"));
+        var installer = new FakeInstaller { InstallOutcome = result };
+        var setup = new FakeSandboxSetup();
+        var vm = NewViewModel(
+            discovery,
+            installer,
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: name =>
+            {
+                usedName = name;
+                savedName = name;
+                return Task.FromResult(true);
+            });
+        await vm.RefreshAsync();
+        Assert.Equal(0, setup.Calls);
+        found = true;
+
+        await ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+
+        Assert.Equal(1, installer.InstallCalls);
+        Assert.Equal(1, setup.Calls);
+        Assert.Equal(SandboxieSetup.BoxName, usedName);
+        Assert.Equal("Sandboxie-Plus is ready.", vm.Message);
+        Assert.True(vm.Items[3].IsReady);
+    }
+
+    [Fact]
+    public async Task RunningSession_BlocksSetupAndDoesNotCountAutomaticAttempt()
+    {
+        bool running = true;
+        var setup = new FakeSandboxSetup { Outcome = SandboxSetupResult.Failed };
+        string? savedName = null;
+        var vm = NewViewModel(
+            new FakeDiscovery(() => SandboxReport(true)),
+            isSessionRunning: () => running,
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: _ => Task.FromResult(true));
+
+        await vm.RefreshAsync();
+        Assert.Equal(0, setup.Calls);
+
+        await ExecuteAsync(vm, vm.Items[3].ActionCommand!);
+        Assert.Equal("Press Stop first, then try again.", vm.Message);
+        Assert.Equal(0, setup.Calls);
+
+        running = false;
+        await vm.RefreshAsync();
+        Assert.Equal(1, setup.Calls);
+    }
+
+    [Fact]
+    public async Task SandboxSetup_BusyAndInstallingAreTrueUntilItFinishes()
+    {
+        var started = NewSignal();
+        var gate = NewSignal();
+        var setup = new FakeSandboxSetup
+        {
+            Outcome = SandboxSetupResult.Failed,
+            Started = started,
+            Gate = gate,
+        };
+        string? savedName = null;
+        var vm = NewViewModel(
+            new FakeDiscovery(() => SandboxReport(true)),
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: _ => Task.FromResult(true));
+
+        Task refresh = vm.RefreshAsync();
+        await started.Task;
+
+        Assert.True(vm.IsBusy);
+        Assert.True(vm.IsInstalling);
+        Assert.Equal("Setting up the sandbox…", vm.Message);
+
+        gate.SetResult(true);
+        await refresh;
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.IsInstalling);
+        Assert.Equal("The sandbox could not be set up. Open Sandboxie-Plus once, then press Set up for me.", vm.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SandboxSetup_ExceptionsDoNotEscape(bool throwFromUse)
+    {
+        var setup = new FakeSandboxSetup { Throw = !throwFromUse };
+        string? savedName = null;
+        var vm = NewViewModel(
+            new FakeDiscovery(() => SandboxReport(true)),
+            sandboxSetup: setup,
+            readSandboxName: () => savedName,
+            useSandbox: _ => throw new InvalidOperationException("boom"));
+
+        await vm.RefreshAsync();
+
+        Assert.Equal(
+            throwFromUse
+                ? "The settings could not be saved."
+                : "The sandbox could not be set up. Open Sandboxie-Plus once, then press Set up for me.",
+            vm.Message);
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.IsInstalling);
+    }
+
     private static RequirementsViewModel NewViewModel(
         FakeDiscovery? discovery = null,
         FakeInstaller? installer = null,
         FakeRunner? runner = null,
-        Func<bool>? isSessionRunning = null) =>
+        Func<bool>? isSessionRunning = null,
+        Func<(CaptionLanguage First, CaptionLanguage Second)>? readLanguages = null,
+        ISandboxSetup? sandboxSetup = null,
+        Func<string?>? readSandboxName = null,
+        Func<string, Task<bool>>? useSandbox = null) =>
         new(
             discovery ?? new FakeDiscovery(() => Report(true, true, "en-US", "es-MX")),
             installer ?? new FakeInstaller(),
             runner ?? new FakeRunner(),
-            isSessionRunning ?? (() => false));
+            isSessionRunning ?? (() => false),
+            readLanguages,
+            sandboxSetup,
+            readSandboxName,
+            useSandbox);
+
+    private static CaptionLanguage Language(string code) => CaptionLanguages.Find(code)!;
+
+    private static EnvironmentReport SandboxReport(bool sandboxie, params string[] names) =>
+        SandboxReport(sandboxie, true, names);
+
+    private static EnvironmentReport SandboxReport(bool sandboxie, bool readable, params string[] names) =>
+        Report(true, sandboxie, "en-US", "es-MX") with
+        {
+            Sandboxes = new SandboxList(readable, names, "Sandbox detail"),
+        };
 
     private static EnvironmentReport Report(bool live, bool sandboxie, params string[] languages) =>
         new(
@@ -342,6 +772,32 @@ public class RequirementsViewModelTests
             Started?.TrySetResult(true);
             Gate?.Task.GetAwaiter().GetResult();
             return _factory();
+        }
+    }
+
+    private sealed class FakeSandboxSetup : ISandboxSetup
+    {
+        public SandboxSetupResult Outcome { get; set; } = SandboxSetupResult.Ready;
+        public bool Throw { get; set; }
+        public int Calls { get; private set; }
+        public TaskCompletionSource<bool>? Started { get; set; }
+        public TaskCompletionSource<bool>? Gate { get; set; }
+
+        public async Task<SandboxSetupResult> EnsureAsync(CancellationToken cancellationToken)
+        {
+            Calls++;
+            Started?.TrySetResult(true);
+            if (Gate is not null)
+            {
+                await Gate.Task;
+            }
+
+            if (Throw)
+            {
+                throw new InvalidOperationException("boom");
+            }
+
+            return Outcome;
         }
     }
 

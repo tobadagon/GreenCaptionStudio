@@ -60,6 +60,8 @@ public sealed class ConversationViewModel : ViewModelBase
     private bool _hasContent;
     private bool _showOriginal = true;
     private string _copyMessage = string.Empty;
+    private string _firstLanguageName = "English";
+    private string _secondLanguageName = "Spanish";
 
     public ConversationViewModel(IClipboardService clipboard, TimeProvider? time = null)
     {
@@ -89,6 +91,20 @@ public sealed class ConversationViewModel : ViewModelBase
 
     /// <summary>The blocks, oldest first and newest last, including the live block.</summary>
     public ReadOnlyObservableCollection<ConversationEntryViewModel> Entries { get; }
+
+    /// <summary>The label used for new entries in the first language.</summary>
+    public string FirstLanguageName
+    {
+        get => _firstLanguageName;
+        set => SetProperty(ref _firstLanguageName, value);
+    }
+
+    /// <summary>The label used for new entries in the second language.</summary>
+    public string SecondLanguageName
+    {
+        get => _secondLanguageName;
+        set => SetProperty(ref _secondLanguageName, value);
+    }
 
     /// <summary>The sentence being spoken right now; "" when nothing is pending.</summary>
     public string PendingText
@@ -301,10 +317,20 @@ public sealed class ConversationViewModel : ViewModelBase
     /// <summary> Makes the next text or sentence start a new block.</summary>
     public void StartNewBlock() => _forceNewBlock = true;
 
+    private string LanguageName(SpokenLanguage language) => language switch
+    {
+        SpokenLanguage.English => FirstLanguageName,
+        SpokenLanguage.Spanish => SecondLanguageName,
+        _ => language.ToString(),
+    };
+
     private ConversationEntryViewModel AddFinishedEntry(
         SpokenLanguage language, string original, DateTime completedAtUtc)
     {
-        var entry = new ConversationEntryViewModel(language, original, completedAtUtc);
+        var entry = new ConversationEntryViewModel(language, original, completedAtUtc)
+        {
+            LanguageLabel = LanguageName(language),
+        };
         entry.PropertyChanged += OnEntryPropertyChanged;
         _entries.Add(entry);
         _lastCompletedAtUtc = completedAtUtc;
@@ -396,7 +422,10 @@ public sealed class ConversationViewModel : ViewModelBase
 
         if (entry is null)
         {
-            entry = new ConversationEntryViewModel(language, now);
+            entry = new ConversationEntryViewModel(language, now)
+            {
+                LanguageLabel = LanguageName(language),
+            };
             entry.PropertyChanged += OnEntryPropertyChanged;
             _entries.Add(entry);
         }

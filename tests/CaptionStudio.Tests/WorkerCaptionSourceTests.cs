@@ -349,7 +349,7 @@ public class WorkerCaptionSourceTests
             {
                 launched = value;
                 return Task.FromException(new InvalidOperationException(
-                    $"launch failed: {value.Token} C:\\Fake\\CaptionStudio.App.exe"));
+                    $"launch failed: {value.Token} C:\\Fake\\GreenCaptionStudio.exe"));
             },
             StartTimeout,
             StopTimeout);
@@ -362,7 +362,7 @@ public class WorkerCaptionSourceTests
             Assert.Equal("The caption worker could not be started.", exception.Message);
             Assert.NotNull(launched);
             Assert.DoesNotContain(launched.Token, exception.Message);
-            Assert.DoesNotContain("C:\\Fake\\CaptionStudio.App.exe", exception.Message);
+            Assert.DoesNotContain("C:\\Fake\\GreenCaptionStudio.exe", exception.Message);
         }
         finally
         {

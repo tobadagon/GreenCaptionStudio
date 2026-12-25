@@ -58,7 +58,7 @@ public sealed class EnvironmentDiscovery : IEnvironmentDiscovery
         string? sandboxieFolder = sandboxiePlus.Path is null
             ? null
             : Path.GetDirectoryName(sandboxiePlus.Path);
-        SandboxList sandboxes = DiscoverSandboxBoxes(sandboxieFolder);
+        SandboxList sandboxes = DiscoverSandboxBoxes(sandboxieFolder, sandboxiePlus.IsFound);
         return new EnvironmentReport(liveCaptions, sandboxiePlus, sandboxes)
         {
             SpeechLanguages = DiscoverSpeechLanguages(),
@@ -246,7 +246,7 @@ public sealed class EnvironmentDiscovery : IEnvironmentDiscovery
     /// Sandboxie folder when the one in the Windows directory could not be
     /// read. Returns null only when neither can be read.
     /// </summary>
-    private SandboxList DiscoverSandboxBoxes(string? sandboxieFolder)
+    private SandboxList DiscoverSandboxBoxes(string? sandboxieFolder, bool sandboxiePlusFound)
     {
         string? iniText = _files.ReadAllText(Path.Combine(_windowsDirectory, SandboxieIniFileName));
         if (iniText is null && sandboxieFolder is not null)
@@ -258,7 +258,9 @@ public sealed class EnvironmentDiscovery : IEnvironmentDiscovery
         {
             return new SandboxList(
                 false, [],
-                "Sandboxie.ini could not be read. Choosing a sandbox for the translator needs it.");
+                sandboxiePlusFound
+                    ? "Sandboxie-Plus is not set up yet. Open it once from the Start menu and finish its setup, then press Look again."
+                    : "Sandboxie.ini could not be read. Choosing a sandbox for the translator needs it.");
         }
 
         IReadOnlyList<string> names = SandboxieIniParser.GetBoxNames(iniText);

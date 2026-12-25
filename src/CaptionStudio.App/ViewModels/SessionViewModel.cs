@@ -27,6 +27,7 @@ public sealed class SessionViewModel : ViewModelBase
     private string _message;
     private LanguageMode _mode = LanguageMode.Automatic;
     private bool _areEngineWindowsHidden = true;
+    private bool _isStartBlocked;
 
     public SessionViewModel(
         ConversationViewModel conversation,
@@ -87,6 +88,19 @@ public sealed class SessionViewModel : ViewModelBase
 
     /// <summary>Whether this session can be started when a session factory was supplied.</summary>
     public bool IsAvailable => _createSession is not null;
+
+    /// <summary>Whether an installer is preventing captions from starting.</summary>
+    public bool IsStartBlocked
+    {
+        get => _isStartBlocked;
+        set
+        {
+            if (SetProperty(ref _isStartBlocked, value))
+            {
+                _startCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
 
     /// <summary>Starts a new session when one is available and stopped.</summary>
     public ICommand StartCommand { get; }
@@ -256,7 +270,8 @@ public sealed class SessionViewModel : ViewModelBase
     }
 
     private bool CanStart() =>
-        _createSession is not null
+        !IsStartBlocked
+        && _createSession is not null
         && (State == ServiceState.Disconnected || State == ServiceState.Error);
 
     private bool CanStop() => State == ServiceState.Running;

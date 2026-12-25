@@ -30,6 +30,37 @@ public class SessionViewModelTests
     }
 
     [Fact]
+    public async Task IsStartBlocked_DisablesStartAndPreventsSessionCreation()
+    {
+        var conversation = new ConversationViewModel(new FakeClipboard());
+        var session = new FakeSession();
+        int factoryCalls = 0;
+        var vm = new SessionViewModel(
+            conversation,
+            () =>
+            {
+                factoryCalls++;
+                return session;
+            },
+            string.Empty,
+            action => action());
+        int commandChanges = 0;
+        vm.StartCommand.CanExecuteChanged += (_, _) => commandChanges++;
+
+        vm.IsStartBlocked = true;
+
+        Assert.False(vm.StartCommand.CanExecute(null));
+        await vm.StartAsync();
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(ServiceState.Disconnected, vm.State);
+
+        vm.IsStartBlocked = false;
+
+        Assert.True(vm.StartCommand.CanExecute(null));
+        Assert.Equal(2, commandChanges);
+    }
+
+    [Fact]
     public async Task QueuedPost_StartAndStop_AreOrderedAndCommandsFollowState()
     {
         var (vm, _, session, post) = CreateQueued();

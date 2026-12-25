@@ -590,4 +590,49 @@ public class ConversationTrackerTests
         Assert.Equal(SpanishSentence, second.Accepted[1].Segment.Text);
         Assert.Equal(SpokenLanguage.Spanish, second.Accepted[1].Language);
     }
+
+    [Fact]
+    public void CustomScorer_PortugueseSentenceAcceptedAndFirstRecognizersJunkRefused()
+    {
+        const string portugueseSentence =
+            "Bom dia, eu gostaria de mudar a minha consulta, por favor";
+        const string portugueseJunk =
+            "Você pode me dizer o seu nome e o seu número de telefone";
+
+        var tracker = new ConversationTracker(new LanguageScorer("en", "pt"));
+        tracker.Start(At(0));
+
+        tracker.Process(SpokenLanguage.Spanish, Snap(SpokenLanguage.Spanish, 1.5, portugueseSentence));
+        tracker.Process(SpokenLanguage.English, Snap(SpokenLanguage.English, 2.7, portugueseJunk));
+
+        var update = tracker.Tick(At(4.3));
+
+        var sentence = Assert.Single(update.Accepted);
+        Assert.Equal(portugueseSentence, sentence.Segment.Text);
+        Assert.Equal(SpokenLanguage.Spanish, sentence.Language);
+        Assert.Equal(ConversationTracker.SpanishWorkerId, sentence.Segment.WorkerId);
+    }
+
+    [Theory]
+    [InlineData(LanguageMode.English, SpokenLanguage.English)]
+    [InlineData(LanguageMode.Spanish, SpokenLanguage.Spanish)]
+    public void NullScorer_ForcedModeAcceptsOnlyChosenRecognizer(
+        LanguageMode mode,
+        SpokenLanguage chosen)
+    {
+        var tracker = new ConversationTracker(scorer: null);
+        tracker.Start(At(0));
+        tracker.Mode = mode;
+        SpokenLanguage other = chosen == SpokenLanguage.English
+            ? SpokenLanguage.Spanish
+            : SpokenLanguage.English;
+
+        tracker.Process(chosen, Snap(chosen, 1.5, NeutralText));
+        tracker.Process(other, Snap(other, 1.5, NeutralText));
+
+        var update = tracker.Tick(At(3.1));
+
+        var sentence = Assert.Single(update.Accepted);
+        Assert.Equal(chosen, sentence.Language);
+    }
 }

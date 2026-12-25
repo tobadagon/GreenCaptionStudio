@@ -42,9 +42,6 @@ public sealed class TranslationSettingsViewModel : ViewModelBase
     private const string AiModelKeyPrefix = "translation-";
     private const string GoogleKeyPrefix = "google-";
 
-    private const string TestText = "Good morning, how can I help you?";
-    private const string TestTextSpanish = "Buenos días, ¿en qué le puedo ayudar?";
-
     private readonly AppConfig _config;
     private readonly WorkerConfiguration _worker;
     private readonly IConfigStore _configStore;
@@ -121,8 +118,29 @@ public sealed class TranslationSettingsViewModel : ViewModelBase
         RefreshValidation();
     }
 
-    /// <summary>The worker's display name, shown as the settings title.</summary>
-    public string Title => _worker.DisplayName;
+    /// <summary>The configured source and target languages, shown as the settings title.</summary>
+    public string Title
+    {
+        get
+        {
+            var (source, target) = LanguagePair();
+            return $"{source.ShortName} → {target.ShortName}";
+        }
+    }
+
+    /// <summary>Refreshes the language-dependent title.</summary>
+    public void RefreshLanguages() => OnPropertyChanged(nameof(Title));
+
+    private (CaptionLanguage Source, CaptionLanguage Target) LanguagePair()
+    {
+        var (first, second) = CaptionLanguages.PairFor(_config.FirstLanguage, _config.SecondLanguage);
+        return _worker.Direction switch
+        {
+            TranslationDirection.EnglishToSpanish => (first, second),
+            TranslationDirection.SpanishToEnglish => (second, first),
+            _ => throw new InvalidOperationException("Unknown translation direction."),
+        };
+    }
 
     /// <summary>
     /// The encrypted store name of the selected service's key: an AI model's
@@ -449,17 +467,11 @@ public sealed class TranslationSettingsViewModel : ViewModelBase
             var typedKey = _newApiKey.Trim();
 
             // The fixed sentence is in the worker's source language.
-            var (text, source, target) = _worker.Direction switch
-            {
-                TranslationDirection.EnglishToSpanish => (TestText, "English", "Spanish"),
-                TranslationDirection.SpanishToEnglish => (TestTextSpanish, "Spanish", "English"),
-                _ => throw new InvalidOperationException("Unknown translation direction."),
-            };
-
+            var (source, target) = LanguagePair();
             var request = new TranslationRequest(
-                text,
-                source,
-                target,
+                CaptionLanguages.TestSentence(source),
+                source.TranslationName,
+                target.TranslationName,
                 Context: Array.Empty<TranslationContextItem>());
 
             TranslationResult result;

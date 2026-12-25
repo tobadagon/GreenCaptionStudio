@@ -71,6 +71,15 @@ public sealed class SettingsViewModel : ViewModelBase
     /// <summary>What this app needs, or null when requirements were not provided.</summary>
     public RequirementsViewModel? Requirements { get; }
 
+    /// <summary>Refreshes the language-dependent titles of every translation card.</summary>
+    public void RefreshLanguages()
+    {
+        foreach (TranslationSettingsViewModel translation in Translations)
+        {
+            translation.RefreshLanguages();
+        }
+    }
+
     /// <summary>The sections that are still placeholders.</summary>
     public IReadOnlyList<SettingsSection> Sections { get; }
 }

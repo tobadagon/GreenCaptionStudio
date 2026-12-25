@@ -7,7 +7,7 @@ namespace CaptionStudio.Tests;
 /// <summary>Fake-only tests for launching a caption worker.</summary>
 public class WorkerLauncherTests
 {
-    private const string AppPath = @"C:\Fake\CaptionStudio.App.exe";
+    private const string AppPath = @"C:\Fake\GreenCaptionStudio.exe";
     private const string SandboxiePath = @"C:\Fake\Sandboxie\Start.exe";
     private const string WorkerId = "worker-1";
     private const string Language = "en-US";

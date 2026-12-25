@@ -307,6 +307,24 @@ public class EnvironmentDiscoveryTests
     }
 
     [Fact]
+    public void Discover_UnreadableIniWithSandboxiePlus_ReportsSetup()
+    {
+        const string sandboxieExe = @"X:\Sbie\Start.exe";
+        var files = new FakeFileSystem()
+            .AddExisting(sandboxieExe)
+            .AddUnreadable(@"X:\Win\Sandboxie.ini");
+        var registry = new FakeRegistry()
+            .AddValue(SbieSvcKey, "ImagePath", @"X:\Sbie\SbieSvc.exe");
+
+        EnvironmentReport report = NewDiscovery(files, registry).Discover();
+
+        Assert.False(report.Sandboxes.IsReadable);
+        Assert.Equal(
+            "Sandboxie-Plus is not set up yet. Open it once from the Start menu and finish its setup, then press Look again.",
+            report.Sandboxes.Detail);
+    }
+
+    [Fact]
     public void Discover_MissingWindowsIni_FallsBackToSandboxieFolder()
     {
         var files = new FakeFileSystem()

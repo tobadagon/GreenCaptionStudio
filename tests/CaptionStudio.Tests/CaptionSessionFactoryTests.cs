@@ -15,7 +15,7 @@ namespace CaptionStudio.Tests;
 /// </summary>
 public class CaptionSessionFactoryTests
 {
-    private const string AppPath = @"X:\Fake\CaptionStudio.App.exe";
+    private const string AppPath = @"X:\Fake\GreenCaptionStudio.exe";
     private const string SandboxiePath = @"X:\Fake\Sandboxie-Plus\Start.exe";
     private const string SandboxName = "Work";
 
@@ -71,7 +71,9 @@ public class CaptionSessionFactoryTests
                 FoundComponent(SandboxiePath),
                 new SandboxList(false, [], "Sandboxes are unreadable.")));
 
-        AssertProblem(fixture, "Sandboxes are unreadable.");
+        AssertProblem(
+            fixture,
+            "Sandboxie-Plus is not set up yet. Open it once from the Start menu, then choose a sandbox in Settings.");
     }
 
     [Fact]
@@ -89,6 +91,21 @@ public class CaptionSessionFactoryTests
             "The sandbox Work was not found. Choose another one in Settings.");
     }
 
+    [Theory]
+    [InlineData("xx-XX", "es-MX")]
+    [InlineData("en-US", "unknown")]
+    [InlineData("en-US", "en-GB")]
+    [InlineData("es-MX", "es-ES")]
+    public void Create_UnknownOrSamePrimaryLanguage_Throws(string first, string second)
+    {
+        AppConfig config = ValidConfig();
+        config.FirstLanguage = first;
+        config.SecondLanguage = second;
+        var fixture = new FactoryFixture(config);
+
+        AssertProblem(fixture, "Choose two different languages first.");
+    }
+
     [Fact]
     public void Create_InvalidEnglishSettings_PrecedesSpanishSettings()
     {
@@ -101,6 +118,20 @@ public class CaptionSessionFactoryTests
             fixture,
             "Set up the translation for English → Spanish in Settings first.");
         Assert.Empty(fixture.Secrets.GetNames);
+    }
+
+    [Fact]
+    public void Create_InvalidSettingsForConfiguredPair_UsesConfiguredLanguageNames()
+    {
+        AppConfig config = ValidConfig();
+        config.FirstLanguage = "en-US";
+        config.SecondLanguage = "pt-BR";
+        config.TranslationWorkers[0].Translation.Model = string.Empty;
+        var fixture = new FactoryFixture(config);
+
+        AssertProblem(
+            fixture,
+            "Set up the translation for English → Portuguese in Settings first.");
     }
 
     [Fact]
@@ -201,6 +232,38 @@ public class CaptionSessionFactoryTests
         Assert.Same(
             fixture.Providers.Created[1],
             Field<ITranslationProvider>(spanishPipeline, "_provider"));
+    }
+
+    [Fact]
+    public void Create_UsesConfiguredLanguagesThroughout()
+    {
+        AppConfig config = ValidConfig();
+        config.FirstLanguage = "en-GB";
+        config.SecondLanguage = "fr-FR";
+        var fixture = new FactoryFixture(config);
+
+        CaptionSession session = Assert.IsType<CaptionSession>(fixture.Factory.Create());
+
+        WorkerCaptionSource english = Field<WorkerCaptionSource>(session, "_english");
+        WorkerCaptionSource spanish = Field<WorkerCaptionSource>(session, "_spanish");
+        Assert.Equal("en-GB", Field<string>(Launcher(english), "_language"));
+        Assert.Equal("fr-FR", Field<string>(Launcher(spanish), "_language"));
+
+        TranslationPipeline englishPipeline = Field<TranslationPipeline>(session, "_englishToSpanish");
+        TranslationPipeline spanishPipeline = Field<TranslationPipeline>(session, "_spanishToEnglish");
+        Assert.Equal(
+            new TranslationPipelineOptions("English", "French", 3),
+            Field<TranslationPipelineOptions>(englishPipeline, "_options"));
+        Assert.Equal(
+            new TranslationPipelineOptions("French", "English", 5),
+            Field<TranslationPipelineOptions>(spanishPipeline, "_options"));
+
+        PreviewTranslator englishPreview = Field<PreviewTranslator>(session, "_englishPreview");
+        PreviewTranslator spanishPreview = Field<PreviewTranslator>(session, "_spanishPreview");
+        Assert.Equal("English", Field<string>(englishPreview, "_sourceLanguage"));
+        Assert.Equal("French", Field<string>(englishPreview, "_targetLanguage"));
+        Assert.Equal("French", Field<string>(spanishPreview, "_sourceLanguage"));
+        Assert.Equal("English", Field<string>(spanishPreview, "_targetLanguage"));
     }
 
     [Fact]

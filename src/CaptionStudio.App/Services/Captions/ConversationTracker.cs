@@ -56,7 +56,8 @@ public sealed class ConversationTracker
 
     private readonly CaptionSegmenter _english;
     private readonly CaptionSegmenter _spanish;
-    private readonly LanguagePicker _picker = new();
+    private readonly LanguagePicker _picker;
+    private readonly Func<string, SpokenLanguage, int> _score;
 
     // The latest pending text of each recognizer.
     private string _englishPending = string.Empty;
@@ -78,6 +79,23 @@ public sealed class ConversationTracker
     {
         _english = new CaptionSegmenter(EnglishWorkerId, options);
         _spanish = new CaptionSegmenter(SpanishWorkerId, options);
+        _score = LanguageWords.Score;
+        _picker = new LanguagePicker();
+    }
+
+    /// <summary>
+    /// Initializes the tracker with a custom language scorer.
+    /// </summary>
+    /// <param name="scorer">The scorer for the first and second languages; null scores every text as zero.</param>
+    /// <param name="options">Timing and size tuning for both segmenters; null uses the defaults.</param>
+    internal ConversationTracker(LanguageScorer? scorer, SegmenterOptions? options = null)
+    {
+        _english = new CaptionSegmenter(EnglishWorkerId, options);
+        _spanish = new CaptionSegmenter(SpanishWorkerId, options);
+        _score = (text, language) => scorer is null
+            ? 0
+            : scorer.Score(text, language == SpokenLanguage.English);
+        _picker = new LanguagePicker(_score);
     }
 
     /// <summary>
@@ -255,8 +273,8 @@ public sealed class ConversationTracker
     /// </summary>
     private (SpokenLanguage Language, string Text) ChooseAutomatic()
     {
-        int englishScore = LanguageWords.Score(_englishPending, SpokenLanguage.English);
-        int spanishScore = LanguageWords.Score(_spanishPending, SpokenLanguage.Spanish);
+        int englishScore = _score(_englishPending, SpokenLanguage.English);
+        int spanishScore = _score(_spanishPending, SpokenLanguage.Spanish);
 
         // An empty text never beats a non-empty one that scores 0 or more.
         if (_englishPending.Length == 0 && _spanishPending.Length > 0 && spanishScore >= 0)

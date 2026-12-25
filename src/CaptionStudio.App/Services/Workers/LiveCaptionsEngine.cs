@@ -202,7 +202,10 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
         try
         {
             string? current = _languages.Read();
-            if (LanguageMatches(current, _language))
+            bool matches = _sandboxed
+                ? string.Equals(current, _language, StringComparison.OrdinalIgnoreCase)
+                : LanguageMatches(current, _language);
+            if (matches)
             {
                 return true;
             }
@@ -216,7 +219,7 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
 
             _languages.Write(_language);
             current = _languages.Read();
-            return LanguageMatches(current, _language);
+            return string.Equals(current, _language, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception)
         {
@@ -229,23 +232,10 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
     private string OutsideSandboxLanguageFailureMessage()
     {
         string? primary = PrimaryLanguage(_language);
-        string languageName = primary switch
-        {
-            "en" => "English",
-            "es" => "Spanish",
-            _ => _language,
-        };
-
-        // The primary subtag comparison above is case-insensitive; normalize
-        // the two supported names without changing the requested language.
-        if (string.Equals(primary, "en", StringComparison.OrdinalIgnoreCase))
-        {
-            languageName = "English";
-        }
-        else if (string.Equals(primary, "es", StringComparison.OrdinalIgnoreCase))
-        {
-            languageName = "Spanish";
-        }
+        string languageName = CaptionLanguages.All
+            .FirstOrDefault(language =>
+                string.Equals(language.Language, primary, StringComparison.OrdinalIgnoreCase))
+            ?.ShortName ?? _language;
 
         return $"Live Captions is set to another language. Set it to {languageName} in its settings, then press Start again.";
     }

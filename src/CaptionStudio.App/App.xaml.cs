@@ -57,6 +57,7 @@ public partial class App : Application
 
         var configStore = new AppConfigStore();
         var config = configStore.Load();
+        var captionLanguageStore = new RegistryCaptionLanguageStore(new SandboxieCheck());
 
         // The real environment discovery for this PC: read-only file and
         // registry readers over the actual system and Windows directories.
@@ -65,6 +66,10 @@ public partial class App : Application
             new RegistryReader(),
             Environment.SystemDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+
+        Func<(CaptionLanguage First, CaptionLanguage Second)> readLanguages = () =>
+            CaptionLanguages.PairFor(config.FirstLanguage, config.SecondLanguage);
+        Func<IReadOnlyList<string>> readSpeechLanguages = () => discovery.Discover().SpeechLanguages;
 
         // ONE HttpClient for the app's lifetime, shared by every translation
         // provider. Redirects are refused so caption text is never forwarded
@@ -88,7 +93,9 @@ public partial class App : Application
             timeout => new GoogleFreeTranslationProvider(httpClient, timeout);
 
         MainViewModel? mainViewModel = null;
+        SettingsViewModel? settingsViewModel = null;
         var programRunner = new SystemProgramRunner();
+        var sandboxSetup = new SandboxieSetup(discovery, programRunner, new FileSystemReader());
         var requirementsViewModel = new RequirementsViewModel(
             discovery,
             new WingetInstaller(
@@ -100,9 +107,15 @@ public partial class App : Application
             programRunner,
             () => mainViewModel?.Session.State is ServiceState.Starting
                 or ServiceState.Running
-                or ServiceState.Stopping);
+                or ServiceState.Stopping,
+            readLanguages,
+            sandboxSetup,
+            () => settingsViewModel?.Sandbox?.SavedName,
+            name => settingsViewModel?.Sandbox is { } sandbox
+                ? sandbox.UseAsync(name)
+                : Task.FromResult(false));
 
-        var settingsViewModel = new SettingsViewModel(
+        settingsViewModel = new SettingsViewModel(
             config,
             configStore,
             secrets,
@@ -140,8 +153,49 @@ public partial class App : Application
             clipboard,
             createSession: createSession,
             unavailableReason: "Captions cannot be started from here.",
-            post: action => Dispatcher.BeginInvoke(action));
+            post: action => Dispatcher.BeginInvoke(action),
+            createLanguages: (session, conversation) => new LanguagePairViewModel(
+                config,
+                configStore,
+                captionLanguageStore.Read,
+                session,
+                conversation,
+                readSpeechLanguages));
+        void UpdateStartBlocked()
+        {
+            viewModel.Session.IsStartBlocked = requirementsViewModel.IsInstalling
+                || !string.IsNullOrEmpty(viewModel.LiveSession.Languages!.SpeechNote);
+        }
+
         mainViewModel = viewModel;
+        UpdateStartBlocked();
+        viewModel.LiveSession.Languages!.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(LanguagePairViewModel.First)
+                || args.PropertyName == nameof(LanguagePairViewModel.Second))
+            {
+                settingsViewModel.RefreshLanguages();
+                _ = requirementsViewModel.RefreshAsync();
+            }
+
+            if (args.PropertyName == nameof(LanguagePairViewModel.SpeechNote))
+            {
+                UpdateStartBlocked();
+            }
+        };
+        requirementsViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(RequirementsViewModel.IsBusy)
+                && !requirementsViewModel.IsBusy)
+            {
+                viewModel.LiveSession.Languages!.RefreshHostNote();
+            }
+
+            if (args.PropertyName == nameof(RequirementsViewModel.IsInstalling))
+            {
+                UpdateStartBlocked();
+            }
+        };
 
         var mainWindow = new MainWindow
         {

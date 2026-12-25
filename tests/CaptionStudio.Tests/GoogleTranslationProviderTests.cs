@@ -167,9 +167,24 @@ public class GoogleTranslationProviderTests
         Assert.Contains("\"target\":\"" + expectedCode + "\"", body);
     }
 
+    [Fact]
+    public async Task TranslateAsync_PortugueseToSimplifiedChinese_SendsGoogleCodes()
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, GoogleReply("你好")));
+        using var http = new HttpClient(handler);
+        var provider = new GoogleTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request("Olá", "Portuguese", "Chinese (Simplified)"));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(
+            """{"q":"Olá","source":"pt","target":"zh-CN","format":"text"}""",
+            Assert.Single(handler.RequestBodies));
+    }
+
     [Theory]
-    [InlineData("French", "Spanish")]
-    [InlineData("English", "German")]
+    [InlineData("Klingon", "Spanish")]
+    [InlineData("English", "Klingon")]
     [InlineData("", "English")]
     [InlineData("English", "")]
     [InlineData("en", "es")]

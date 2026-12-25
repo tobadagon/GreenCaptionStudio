@@ -282,24 +282,56 @@
                            VerticalAlignment="Center" />
             </StackPanel>
 
+            <StackPanel Orientation="Horizontal"
+                        VerticalAlignment="Center"
+                        Margin="0,4,16,4">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Languages}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <ComboBox ItemsSource="{Binding Languages.Choices}"
+                          SelectedItem="{Binding Languages.First, Mode=TwoWay}"
+                          DisplayMemberPath="Name"
+                          IsEnabled="{Binding Languages.CanChoose}"
+                          Width="190"
+                          AutomationProperties.Name="First language" />
+                <TextBlock Text="⇄"
+                           Style="{StaticResource MutedText}"
+                           Margin="8,0"
+                           VerticalAlignment="Center" />
+                <ComboBox ItemsSource="{Binding Languages.Choices}"
+                          SelectedItem="{Binding Languages.Second, Mode=TwoWay}"
+                          DisplayMemberPath="Name"
+                          IsEnabled="{Binding Languages.CanChoose}"
+                          Width="190"
+                          AutomationProperties.Name="Second language" />
+            </StackPanel>
+
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,16,4">
                 <RadioButton Content="Automatic"
                              GroupName="CaptionLanguage"
                              IsChecked="{Binding Session.IsAutomatic, Mode=TwoWay}"
-                             ToolTip="Automatic picks the language of every sentence. Choose English or Spanish when it picks wrong."
+                             IsEnabled="{Binding Languages.IsAutomaticAvailable, FallbackValue=True}"
+                             ToolTip="Automatic picks the language of every sentence. Choose a language yourself when it picks wrong or when Automatic is not available."
                              AutomationProperties.Name="Automatic"
                              Style="{StaticResource LanguageRadioButton}" />
-                <RadioButton Content="English"
+                <RadioButton Content="{Binding Languages.First.ShortName, TargetNullValue=English, FallbackValue=English}"
                              GroupName="CaptionLanguage"
                              IsChecked="{Binding Session.IsEnglishOnly, Mode=TwoWay}"
-                             ToolTip="Automatic picks the language of every sentence. Choose English or Spanish when it picks wrong."
-                             AutomationProperties.Name="English"
+                             ToolTip="Automatic picks the language of every sentence. Choose a language yourself when it picks wrong or when Automatic is not available."
+                             AutomationProperties.Name="{Binding Languages.First.ShortName, TargetNullValue=English, FallbackValue=English}"
                              Style="{StaticResource LanguageRadioButton}" />
-                <RadioButton Content="Spanish"
+                <RadioButton Content="{Binding Languages.Second.ShortName, TargetNullValue=Spanish, FallbackValue=Spanish}"
                              GroupName="CaptionLanguage"
                              IsChecked="{Binding Session.IsSpanishOnly, Mode=TwoWay}"
-                             ToolTip="Automatic picks the language of every sentence. Choose English or Spanish when it picks wrong."
-                             AutomationProperties.Name="Spanish"
+                             ToolTip="Automatic picks the language of every sentence. Choose a language yourself when it picks wrong or when Automatic is not available."
+                             AutomationProperties.Name="{Binding Languages.Second.ShortName, TargetNullValue=Spanish, FallbackValue=Spanish}"
                              Style="{StaticResource LanguageRadioButton}" />
             </StackPanel>
 
@@ -415,27 +447,79 @@
 
         <!-- Session failures and unavailable reasons sit directly below the
              toolbar, wrap with the page, and disappear when there is none. -->
-        <TextBlock Grid.Row="1"
-                   Text="{Binding Session.Message, Mode=OneWay}"
-                   TextWrapping="Wrap"
-                   Margin="0,0,0,12">
-            <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
-                    <Setter Property="Visibility" Value="Visible" />
-                    <Style.Triggers>
-                        <DataTrigger Binding="{Binding Session.Message}" Value="{x:Null}">
-                            <Setter Property="Visibility" Value="Collapsed" />
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding Session.Message}" Value="">
-                            <Setter Property="Visibility" Value="Collapsed" />
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding Session.State}" Value="Error">
-                            <Setter Property="Foreground" Value="{StaticResource Brush.Danger}" />
-                        </DataTrigger>
-                    </Style.Triggers>
-                </Style>
-            </TextBlock.Style>
-        </TextBlock>
+        <StackPanel Grid.Row="1">
+            <TextBlock Text="{Binding Languages.HostNote, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,12">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Languages.HostNote}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Languages.HostNote}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <TextBlock Text="{Binding Languages.SpeechNote, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,12">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Languages.SpeechNote}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Languages.SpeechNote}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <TextBlock Text="{Binding Languages.Message, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,12">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Languages.Message}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Languages.Message}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <TextBlock Text="{Binding Session.Message, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,12">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Session.Message}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Session.Message}" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Session.State}" Value="Error">
+                                <Setter Property="Foreground" Value="{StaticResource Brush.Danger}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </StackPanel>
 
         <!-- The conversation: one Card holding the virtualizing list, the
              empty-state text while there is no content and the "Jump to newest"
