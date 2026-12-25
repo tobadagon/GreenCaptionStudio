@@ -11,6 +11,8 @@ namespace CaptionStudio.App.ViewModels;
 /// </summary>
 public sealed class MainViewModel : ViewModelBase
 {
+    public const string DonationAddress = "https://buymeacoffee.com/tobadagon";
+
     private NavigationItem? _selectedNavigationItem;
     private ViewModelBase? _currentViewModel;
 
@@ -22,7 +24,9 @@ public sealed class MainViewModel : ViewModelBase
         Func<ICaptionSession>? createSession,
         string unavailableReason,
         Action<Action> post,
-        Func<SessionViewModel, ConversationViewModel, LanguagePairViewModel>? createLanguages = null)
+        Func<SessionViewModel, ConversationViewModel, LanguagePairViewModel>? createLanguages = null,
+        Func<LanguagePairViewModel?, Action, Action, WelcomeViewModel>? createWelcome = null,
+        Action<string>? openAddress = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(discovery);
@@ -39,16 +43,42 @@ public sealed class MainViewModel : ViewModelBase
         var diagnosticsViewModel = new DiagnosticsViewModel(Session, discovery);
         Diagnostics = diagnosticsViewModel;
 
-        NavigationItems =
-        [
-            new NavigationItem("live-session", "Live Session", LiveSession),
-            new NavigationItem("settings", "Settings", settingsViewModel),
-            new NavigationItem("diagnostics", "Diagnostics", diagnosticsViewModel),
-        ];
+        var navigationItems = new List<NavigationItem>
+        {
+            new("live-session", "Live Session", LiveSession),
+            new("settings", "Settings", settingsViewModel),
+            new("diagnostics", "Diagnostics", diagnosticsViewModel),
+        };
+        Action openSettings = () => SelectedNavigationItem =
+            navigationItems.First(item => item.Id == "settings");
+        Action openLiveSession = () => SelectedNavigationItem =
+            navigationItems.First(item => item.Id == "live-session");
 
-        SelectedNavigationItem = NavigationItems[0];
+        if (createWelcome is not null)
+        {
+            WelcomeViewModel welcome = createWelcome(languages, openSettings, openLiveSession);
+            navigationItems.Add(new NavigationItem("get-started", "Get started", welcome));
+        }
 
-        OpenSettingsCommand = new RelayCommand(() => SelectedNavigationItem = NavigationItems.First(item => item.Id == "settings"));
+        NavigationItems = navigationItems;
+        SelectedNavigationItem = createWelcome is not null && WelcomeViewModel.ShouldShow(config)
+            ? navigationItems.First(item => item.Id == "get-started")
+            : navigationItems[0];
+
+        CanDonate = openAddress is not null;
+        DonateCommand = new RelayCommand(() =>
+        {
+            try
+            {
+                openAddress?.Invoke(DonationAddress);
+            }
+            catch
+            {
+                // A browser that cannot open must not disturb the call.
+            }
+        });
+
+        OpenSettingsCommand = new RelayCommand(openSettings);
     }
 
     public IReadOnlyList<NavigationItem> NavigationItems { get; }
@@ -87,6 +117,10 @@ public sealed class MainViewModel : ViewModelBase
         get => _currentViewModel;
         private set => SetProperty(ref _currentViewModel, value);
     }
+
+    public bool CanDonate { get; }
+
+    public ICommand DonateCommand { get; }
 
     public ICommand OpenSettingsCommand { get; }
 }

@@ -112,10 +112,29 @@
                         </Style.Triggers>
                     </Style>
                 </Border.Style>
-                <StackPanel>
-                    <TextBlock Text="WORKSPACE"
+                <DockPanel LastChildFill="True">
+                    <TextBlock DockPanel.Dock="Top"
+                               Text="WORKSPACE"
                                Style="{StaticResource FieldLabelText}"
                                Margin="22,18,0,10" />
+                    <Button DockPanel.Dock="Bottom"
+                            Content="☕ Buy me a coffee"
+                            Command="{Binding DonateCommand}"
+                            Margin="12"
+                            Padding="12,7"
+                            ToolTip="Support this app. Opens the donation page in your browser."
+                            AutomationProperties.Name="Buy me a coffee">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding CanDonate}" Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                     <ListBox ItemsSource="{Binding NavigationItems}"
                              SelectedItem="{Binding SelectedNavigationItem}"
                              Style="{StaticResource NavigationListBox}">
@@ -125,7 +144,7 @@
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
-                </StackPanel>
+                </DockPanel>
             </Border>
 
             <ContentControl Grid.Column="1"

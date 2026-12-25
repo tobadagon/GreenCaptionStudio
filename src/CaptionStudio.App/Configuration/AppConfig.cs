@@ -64,4 +64,7 @@ public sealed class GeneralSettings
 {
     /// <summary>How long session history is retained, in days.</summary>
     public int HistoryRetentionDays { get; set; } = 90;
+
+    /// <summary>Whether the new-user welcome page has been finished.</summary>
+    public bool WelcomeDone { get; set; } = false;
 }

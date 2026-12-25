@@ -10,6 +10,9 @@
             </ResourceDictionary.MergedDictionaries>
 
             <!-- View-model to view mapping (MVVM navigation without code-behind). -->
+            <DataTemplate DataType="{x:Type vm:WelcomeViewModel}">
+                <views:WelcomeView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vm:LiveSessionViewModel}">
                 <views:LiveSessionView />
             </DataTemplate>

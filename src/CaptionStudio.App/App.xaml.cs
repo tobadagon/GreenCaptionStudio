@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Windows;
@@ -31,6 +32,7 @@ namespace CaptionStudio.App;
 public partial class App : Application
 {
     private HttpClient? _httpClient;
+    private HttpClient? _updateHttpClient;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -81,6 +83,16 @@ public partial class App : Application
         };
         _httpClient = httpClient;
 
+        // A second client is only for updates: caption text and keys never go
+        // through it. Redirects are allowed because GitHub sends downloads to
+        // another address.
+        var updateHttpClient = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = true })
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+        _updateHttpClient = updateHttpClient;
+        Version currentVersion = typeof(App).Assembly.GetName().Version!;
+
         // The encrypted key store under the app's data directory. Reading
         // never creates anything; the folder appears on the first key write.
         var secrets = new DpapiSecretStore(Path.Combine(configStore.DataDirectory, "secrets"));
@@ -96,6 +108,9 @@ public partial class App : Application
         SettingsViewModel? settingsViewModel = null;
         var programRunner = new SystemProgramRunner();
         var sandboxSetup = new SandboxieSetup(discovery, programRunner, new FileSystemReader());
+        Func<bool> isSessionRunning = () => mainViewModel?.Session.State is ServiceState.Starting
+            or ServiceState.Running
+            or ServiceState.Stopping;
         var requirementsViewModel = new RequirementsViewModel(
             discovery,
             new WingetInstaller(
@@ -105,15 +120,31 @@ public partial class App : Application
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Microsoft\\WindowsApps\\winget.exe")),
             programRunner,
-            () => mainViewModel?.Session.State is ServiceState.Starting
-                or ServiceState.Running
-                or ServiceState.Stopping,
+            isSessionRunning,
             readLanguages,
             sandboxSetup,
             () => settingsViewModel?.Sandbox?.SavedName,
             name => settingsViewModel?.Sandbox is { } sandbox
                 ? sandbox.UseAsync(name)
                 : Task.FromResult(false));
+
+        MainWindow mainWindow = null!;
+        var appUpdateViewModel = new AppUpdateViewModel(
+            new AppUpdater(
+                updateHttpClient,
+                currentVersion,
+                Path.Combine(configStore.DataDirectory, "updates")),
+            currentVersion,
+            isSessionRunning,
+            path =>
+            {
+                using Process? process = Process.Start(new ProcessStartInfo
+                {
+                    FileName = path,
+                    UseShellExecute = true,
+                });
+            },
+            () => mainWindow.Close());
 
         settingsViewModel = new SettingsViewModel(
             config,
@@ -123,7 +154,8 @@ public partial class App : Application
             createGoogleProvider,
             createGoogleFreeProvider,
             discovery,
-            requirementsViewModel);
+            requirementsViewModel,
+            appUpdateViewModel);
 
         Func<ICaptionSession>? createSession = null;
         string? appPath = Environment.ProcessPath;
@@ -160,7 +192,16 @@ public partial class App : Application
                 captionLanguageStore.Read,
                 session,
                 conversation,
-                readSpeechLanguages));
+                readSpeechLanguages),
+            createWelcome: (languages, openSettings, openLiveSession) => new WelcomeViewModel(
+                config,
+                configStore,
+                languages,
+                requirementsViewModel,
+                settingsViewModel!.Translations,
+                openSettings,
+                openLiveSession),
+            openAddress: programRunner.Open);
         void UpdateStartBlocked()
         {
             viewModel.Session.IsStartBlocked = requirementsViewModel.IsInstalling
@@ -197,7 +238,7 @@ public partial class App : Application
             }
         };
 
-        var mainWindow = new MainWindow
+        mainWindow = new MainWindow
         {
             DataContext = viewModel,
         };
@@ -217,6 +258,8 @@ public partial class App : Application
     {
         _httpClient?.Dispose();
         _httpClient = null;
+        _updateHttpClient?.Dispose();
+        _updateHttpClient = null;
 
         base.OnExit(e);
     }

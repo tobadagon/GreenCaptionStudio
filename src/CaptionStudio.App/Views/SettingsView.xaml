@@ -24,108 +24,47 @@
                       HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
                 <!-- Requirements exist when the composition root provides them. -->
-                <Border Margin="0,0,0,12">
+                <views:RequirementsCard DataContext="{Binding Requirements}" />
+
+                <!-- The app update card exists when the composition root provides it. -->
+                <Border Margin="0,0,0,12" DataContext="{Binding AppUpdate}">
                     <Border.Style>
                         <Style TargetType="Border" BasedOn="{StaticResource Card}">
                             <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding Requirements}" Value="{x:Null}">
+                                <DataTrigger Binding="{Binding .}" Value="{x:Null}">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
                     </Border.Style>
-                    <StackPanel>
-                        <TextBlock Text="What this app needs" Style="{StaticResource SectionTitleText}" />
-                        <ItemsControl ItemsSource="{Binding Requirements.Items}" Margin="0,10,0,0">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Grid Margin="0,0,0,10">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <Ellipse Grid.Column="0" Width="9" Height="9" Margin="0,4,10,0" VerticalAlignment="Top">
-                                            <Ellipse.Style>
-                                                <Style TargetType="Ellipse">
-                                                    <Setter Property="Fill" Value="{StaticResource Brush.Warning}" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsReady}" Value="True">
-                                                            <Setter Property="Fill" Value="{StaticResource Brush.Success}" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Ellipse.Style>
-                                        </Ellipse>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="{Binding Name}" Style="{StaticResource BodyText}" />
-                                            <TextBlock Text="{Binding Detail}"
-                                                       Style="{StaticResource MutedText}"
-                                                       Margin="0,2,0,0"
-                                                       TextWrapping="Wrap" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
-                                            <Button Content="{Binding WebsiteText}"
-                                                    Command="{Binding WebsiteCommand}"
-                                                    Padding="12,5"
-                                                    Margin="0,0,8,0">
-                                                <Button.Style>
-                                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                                        <Setter Property="Visibility" Value="Visible" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding WebsiteText}" Value="{x:Null}">
-                                                                <Setter Property="Visibility" Value="Collapsed" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                                <AutomationProperties.Name>
-                                                    <MultiBinding StringFormat="{}{0} {1}">
-                                                        <Binding Path="WebsiteText" />
-                                                        <Binding Path="Name" />
-                                                    </MultiBinding>
-                                                </AutomationProperties.Name>
-                                            </Button>
-                                            <Button Content="{Binding ActionText}" Command="{Binding ActionCommand}" Padding="12,5">
-                                                <Button.Style>
-                                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                                        <Setter Property="Visibility" Value="Visible" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding ActionText}" Value="{x:Null}">
-                                                                <Setter Property="Visibility" Value="Collapsed" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                                <AutomationProperties.Name>
-                                                    <MultiBinding StringFormat="{}{0} {1}">
-                                                        <Binding Path="ActionText" />
-                                                        <Binding Path="Name" />
-                                                    </MultiBinding>
-                                                </AutomationProperties.Name>
-                                            </Button>
-                                        </StackPanel>
-                                    </Grid>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <Grid Margin="0,16,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0"
-                                    Content="Check again"
-                                    Command="{Binding Requirements.RefreshCommand}" />
-                            <TextBlock Grid.Column="1"
-                                       Text="{Binding Requirements.Message}"
-                                       Style="{StaticResource MutedText}"
-                                       TextWrapping="Wrap"
-                                       VerticalAlignment="Center"
-                                       Margin="12,0,0,0" />
-                        </Grid>
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Text="{Binding Message}" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                        <Setter Property="Margin" Value="0,6,0,0" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Message}" Value="">
+                                                <Setter Property="Margin" Value="0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Content="{Binding ActionText}"
+                                Command="{Binding ActionCommand}"
+                                Padding="12,5"
+                                Margin="16,0,0,0"
+                                VerticalAlignment="Center" />
+                    </Grid>
                 </Border>
 
                 <!-- One working card per translation direction. -->

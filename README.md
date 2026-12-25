@@ -26,13 +26,17 @@ Enter.
    download: choose **More info**, then **Run anyway**.
 2. Press **Windows + Ctrl + L** once to open Windows Live Captions. Accept what Windows asks, set it to
    the first language you want to use, and close it.
-3. Open Green Caption Studio and go to **Settings**. "What this app needs" shows what is missing:
+3. Open Green Caption Studio. The **Get started** page shows what is missing:
    - **Speech languages:** the button opens the Windows language settings. Add the language, open its
      language options and download *Enhanced speech recognition*.
    - **Sandboxie-Plus:** press **Install** and allow it when Windows asks. The app then sets up its own
      sandbox. If it cannot, it says so; see *If something does not work* below. Windows runs only one Live Captions at a time; the sandbox makes the second one possible.
-4. Choose the translation on **both** cards, one for each direction, press **Test**, then **Save**.
-5. On the main screen choose your two languages and press **Start**.
+4. Choose the translation. **Use free Google Translation** sets up both directions with one click. For
+   another service press **Other services…**, fill in **both** cards, one for each direction, press
+   **Test**, then **Save**.
+5. Press **Go to the captions**, then **Start**.
+
+To update the app later, open **Settings** and press **Check for updates**.
 
 ## Translation services
 
@@ -79,6 +83,10 @@ The app uses no NuGet packages. Only the tests do.
 
 Early version. Live tests so far were made with English and Spanish. Not made by or connected with Microsoft, Google or
 Sandboxie-Plus.
+
+## Support
+
+If the app helps you, you can [buy me a coffee](https://buymeacoffee.com/tobadagon).
 
 ## Licence
 

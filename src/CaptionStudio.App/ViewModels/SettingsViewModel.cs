@@ -22,7 +22,8 @@ public sealed class SettingsViewModel : ViewModelBase
         Func<GoogleProviderOptions, ITranslationProvider> createGoogleProvider,
         Func<TimeSpan, ITranslationProvider> createGoogleFreeProvider,
         IEnvironmentDiscovery discovery,
-        RequirementsViewModel? requirements = null)
+        RequirementsViewModel? requirements = null,
+        AppUpdateViewModel? appUpdate = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(configStore);
@@ -47,6 +48,7 @@ public sealed class SettingsViewModel : ViewModelBase
             ? null
             : new SandboxSettingsViewModel(config, sandboxedWorker, configStore, discovery);
         Requirements = requirements;
+        AppUpdate = appUpdate;
 
         Sections =
         [
@@ -70,6 +72,9 @@ public sealed class SettingsViewModel : ViewModelBase
 
     /// <summary>What this app needs, or null when requirements were not provided.</summary>
     public RequirementsViewModel? Requirements { get; }
+
+    /// <summary>The app update card, or null when updates were not provided.</summary>
+    public AppUpdateViewModel? AppUpdate { get; }
 
     /// <summary>Refreshes the language-dependent titles of every translation card.</summary>
     public void RefreshLanguages()

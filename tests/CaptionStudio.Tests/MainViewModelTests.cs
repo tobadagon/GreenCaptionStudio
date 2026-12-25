@@ -19,7 +19,8 @@ public class MainViewModelTests
 
     private static MainViewModel NewViewModel(
         IEnvironmentDiscovery discovery,
-        Func<ICaptionSession>? createSession = null)
+        Func<ICaptionSession>? createSession = null,
+        Action<string>? openAddress = null)
     {
         var config = AppConfig.CreateDefault(@"X:\data");
         var settings = new SettingsViewModel(
@@ -37,7 +38,44 @@ public class MainViewModelTests
             new FakeClipboard(),
             createSession,
             createSession is null ? UnavailableReason : string.Empty,
-            action => action());
+            action => action(),
+            openAddress: openAddress);
+    }
+
+    private static MainViewModel NewViewModelWithWelcome(AppConfig config)
+    {
+        var discovery = new FakeDiscovery();
+        var store = new FakeConfigStore();
+        var settings = new SettingsViewModel(
+            config,
+            store,
+            new FakeSecretStore(),
+            _ => throw new InvalidOperationException("No provider should be created."),
+            _ => throw new InvalidOperationException("No provider should be created."),
+            _ => throw new InvalidOperationException("No provider should be created."),
+            discovery);
+        var requirements = new RequirementsViewModel(
+            discovery,
+            new FakeInstaller(),
+            new FakeRunner(),
+            () => false);
+
+        return new(
+            config,
+            discovery,
+            settings,
+            new FakeClipboard(),
+            null,
+            UnavailableReason,
+            action => action(),
+            createWelcome: (languages, openSettings, openLiveSession) => new WelcomeViewModel(
+                config,
+                store,
+                languages,
+                requirements,
+                settings.Translations,
+                openSettings,
+                openLiveSession));
     }
 
     // ---- the constructor never starts a discovery ----
@@ -50,6 +88,34 @@ public class MainViewModelTests
         _ = NewViewModel(discovery);
 
         Assert.Equal(0, discovery.CallCount);
+    }
+
+    [Fact]
+    public void DonateCommand_OpensDonationAddressOnce()
+    {
+        var addresses = new List<string>();
+        var vm = NewViewModel(new FakeDiscovery(), openAddress: addresses.Add);
+
+        vm.DonateCommand.Execute(null);
+
+        Assert.Equal(MainViewModel.DonationAddress, Assert.Single(addresses));
+    }
+
+    [Fact]
+    public void DonateCommand_SwallowsOpenAddressExceptions()
+    {
+        var vm = NewViewModel(
+            new FakeDiscovery(),
+            openAddress: _ => throw new InvalidOperationException("Browser unavailable."));
+
+        vm.DonateCommand.Execute(null);
+    }
+
+    [Fact]
+    public void CanDonate_ReflectsWhetherOpenAddressWasProvided()
+    {
+        Assert.False(NewViewModel(new FakeDiscovery()).CanDonate);
+        Assert.True(NewViewModel(new FakeDiscovery(), openAddress: _ => { }).CanDonate);
     }
 
     // ---- the unavailable session ----
@@ -123,6 +189,35 @@ public class MainViewModelTests
         Assert.Equal(
             ["Live Session", "Settings", "Diagnostics"],
             vm.NavigationItems.Select(item => item.Title));
+        Assert.Equal("live-session", vm.SelectedNavigationItem?.Id);
+    }
+
+    [Fact]
+    public void NavigationItems_WithWelcomeFactory_AppendsGetStartedAndSelectsItWhenNeeded()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        var vm = NewViewModelWithWelcome(config);
+
+        Assert.Equal(
+            ["live-session", "settings", "diagnostics", "get-started"],
+            vm.NavigationItems.Select(item => item.Id));
+        Assert.Equal("Get started", vm.NavigationItems[^1].Title);
+        Assert.Equal("get-started", vm.SelectedNavigationItem?.Id);
+        Assert.IsType<WelcomeViewModel>(vm.CurrentViewModel);
+    }
+
+    [Fact]
+    public void NavigationItems_WithWelcomeFactory_SelectsLiveSessionWhenWelcomeIsNotNeeded()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        config.General.WelcomeDone = true;
+        var vm = NewViewModelWithWelcome(config);
+
+        Assert.Equal(
+            ["live-session", "settings", "diagnostics", "get-started"],
+            vm.NavigationItems.Select(item => item.Id));
+        Assert.Equal("live-session", vm.SelectedNavigationItem?.Id);
+        Assert.Same(vm.LiveSession, vm.CurrentViewModel);
     }
 
     // ---- the live session page ----
@@ -157,6 +252,29 @@ public class MainViewModelTests
 
         var row = Assert.Single(vm.Diagnostics.ServiceStatusItems);
         Assert.Equal("Live captions and translation", row.ServiceName);
+    }
+
+    private sealed class FakeInstaller : IProgramInstaller
+    {
+        public Task<InstallResult> InstallAsync(string id, CancellationToken cancellationToken) =>
+            Task.FromResult(InstallResult.Done);
+
+        public Task<InstallResult> UpdateAsync(string id, CancellationToken cancellationToken) =>
+            Task.FromResult(InstallResult.Done);
+
+        public Task<InstallResult> CheckForUpdateAsync(string id, CancellationToken cancellationToken) =>
+            Task.FromResult(InstallResult.AlreadyCurrent);
+    }
+
+    private sealed class FakeRunner : IProgramRunner
+    {
+        public Task<int> RunAsync(
+            string path, IReadOnlyList<string> arguments, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("No real program may be started by these tests.");
+
+        public void Open(string address)
+        {
+        }
     }
 
     /// <summary>
