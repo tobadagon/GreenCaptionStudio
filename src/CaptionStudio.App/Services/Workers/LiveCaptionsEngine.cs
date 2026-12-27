@@ -17,6 +17,8 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
     private const string SandboxLanguageFailureMessage =
         "The language of Live Captions in the sandbox could not be set.";
     private const string StartFailureMessage = "Live Captions could not be started.";
+    private const string AdmissionFailureMessage =
+        "Live Captions opened but could not be checked. Close it, then press Start again.";
 
     private readonly string _enginePath;
     private readonly string _language;
@@ -28,6 +30,7 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
     private readonly ICaptionLanguageStore _languages;
     private readonly ISandboxCheck _sandbox;
     private readonly TimeProvider _time;
+    private readonly Action<TimeSpan> _wait;
 
     private bool _processStarted;
     private int? _admittedProcessId;
@@ -45,7 +48,8 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
         IUiaWindowSource windows,
         ICaptionLanguageStore languages,
         ISandboxCheck sandbox,
-        TimeProvider time)
+        TimeProvider time,
+        Action<TimeSpan>? wait = null)
     {
         ArgumentNullException.ThrowIfNull(enginePath);
         ArgumentNullException.ThrowIfNull(language);
@@ -67,6 +71,7 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
         _languages = languages;
         _sandbox = sandbox;
         _time = time;
+        _wait = wait ?? (delay => Thread.Sleep(delay));
     }
 
     /// <inheritdoc/>
@@ -118,6 +123,13 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
         try
         {
             admission = _ledger.Admit(processId, "live-captions", launchRequestedUtc);
+            for (int retry = 0;
+                 retry < 40 && admission == AdmitResult.RefusedIdentityUnreadable;
+                 retry++)
+            {
+                _wait(TimeSpan.FromMilliseconds(50));
+                admission = _ledger.Admit(processId, "live-captions", launchRequestedUtc);
+            }
         }
         catch (Exception)
         {
@@ -128,7 +140,7 @@ public sealed class LiveCaptionsEngine : ICaptionEngine
         {
             // In particular, never call Stop here: an unadmitted process is not
             // owned by this engine and must be left alone.
-            throw new InvalidOperationException(StartFailureMessage);
+            throw new InvalidOperationException(AdmissionFailureMessage);
         }
 
         _admittedProcessId = processId;

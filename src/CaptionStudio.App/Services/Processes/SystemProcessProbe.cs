@@ -1,7 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using CaptionStudio.App.Models;
 using CaptionStudio.App.Services.Abstractions;
+using Microsoft.Win32.SafeHandles;
 
 namespace CaptionStudio.App.Services.Processes;
 
@@ -63,23 +66,26 @@ public sealed class SystemProcessProbe : IProcessProbe
             // Could not read the start time; leave it null (unknown).
         }
 
-        string? path = null;
-        try
+        string? path = QueryExecutablePath(process.Id);
+        if (path is null)
         {
-            path = process.MainModule?.FileName;
-        }
-        catch (InvalidOperationException)
-        {
-            // The process exited while being read.
-            return null;
-        }
-        catch (Win32Exception)
-        {
-            // Access denied or the main module is unavailable; leave it null.
-        }
-        catch (NotSupportedException)
-        {
-            // Leave it null (unknown).
+            try
+            {
+                path = process.MainModule?.FileName;
+            }
+            catch (InvalidOperationException)
+            {
+                // The process exited while being read.
+                return null;
+            }
+            catch (Win32Exception)
+            {
+                // Access denied or the main module is unavailable; leave it null.
+            }
+            catch (NotSupportedException)
+            {
+                // Leave it null (unknown).
+            }
         }
 
         if (HasDefinitelyExited(process))
@@ -89,6 +95,34 @@ public sealed class SystemProcessProbe : IProcessProbe
 
         return new ProcessIdentity(process.Id, startTime, path);
     }
+
+    private static string? QueryExecutablePath(int processId)
+    {
+        using SafeProcessHandle handle = OpenProcess(0x1000, false, processId);
+        if (handle.IsInvalid)
+        {
+            return null;
+        }
+
+        var buffer = new StringBuilder(32768);
+        uint size = (uint)buffer.Capacity;
+        return QueryFullProcessImageNameW(handle, 0, buffer, ref size) && size > 0
+            ? buffer.ToString()
+            : null;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(
+        uint desiredAccess,
+        bool inheritHandle,
+        int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool QueryFullProcessImageNameW(
+        SafeProcessHandle processHandle,
+        uint flags,
+        StringBuilder executableName,
+        ref uint size);
 
     /// <summary>
     /// True when the process has definitely exited. When the exit state

@@ -16,6 +16,8 @@ public class LiveCaptionsEngineTests
     private const string EnginePath = @"C:\Fake\LiveCaptions.exe";
     private const string English = "en-US";
     private const string StartFailureMessage = "Live Captions could not be started.";
+    private const string AdmissionFailureMessage =
+        "Live Captions opened but could not be checked. Close it, then press Start again.";
     private static readonly DateTimeOffset Now = new(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
 
     private static ProcessIdentity Identity(DateTime? start = null, string? path = EnginePath) =>
@@ -210,6 +212,7 @@ public class LiveCaptionsEngineTests
         Assert.DoesNotContain("sensitive starter detail", ex.Message);
         Assert.Equal(1, f.Time.CallCount);
         Assert.Empty(f.Probe.ProbedIds);
+        Assert.Equal(0, f.WaitCount);
         Assert.Empty(f.Terminator.Calls);
     }
 
@@ -221,8 +224,9 @@ public class LiveCaptionsEngineTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => f.Engine.Start());
 
-        Assert.Equal(StartFailureMessage, ex.Message);
+        Assert.Equal(AdmissionFailureMessage, ex.Message);
         Assert.Single(f.Starter.Calls);
+        Assert.Equal(0, f.WaitCount);
         f.Engine.Stop();
         Assert.Empty(f.Terminator.Calls);
     }
@@ -235,7 +239,51 @@ public class LiveCaptionsEngineTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => f.Engine.Start());
 
-        Assert.Equal(StartFailureMessage, ex.Message);
+        Assert.Equal(AdmissionFailureMessage, ex.Message);
+        Assert.Equal(0, f.WaitCount);
+        f.Engine.Stop();
+        Assert.Empty(f.Terminator.Calls);
+    }
+
+    [Fact]
+    public void Start_IdentityUnreadableTwice_ThenReadable_AdmitsAfterTwoWaits()
+    {
+        var f = new Fixture();
+        f.Probe.QueuedResults.Enqueue(new ProcessIdentity(Pid, null, EnginePath));
+        f.Probe.QueuedResults.Enqueue(new ProcessIdentity(Pid, null, EnginePath));
+
+        Assert.Equal(Pid, f.Engine.Start());
+
+        Assert.Single(f.Starter.Calls);
+        Assert.Equal(2, f.WaitCount);
+        Assert.Empty(f.Terminator.Calls);
+    }
+
+    [Fact]
+    public void Start_IdentityAlwaysUnreadable_UsesNewMessageAndNeverStopsProcess()
+    {
+        var f = new Fixture();
+        f.Probe.Results[Pid] = new ProcessIdentity(Pid, null, EnginePath);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => f.Engine.Start());
+
+        Assert.Equal(AdmissionFailureMessage, ex.Message);
+        Assert.Equal(40, f.WaitCount);
+        Assert.Single(f.Starter.Calls);
+        f.Engine.Stop();
+        Assert.Empty(f.Terminator.Calls);
+    }
+
+    [Fact]
+    public void Start_PathNotAllowed_DoesNotWaitOrStopProcess()
+    {
+        var f = new Fixture();
+        f.Probe.Results[Pid] = Identity(path: @"C:\Fake\Other.exe");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => f.Engine.Start());
+
+        Assert.Equal(AdmissionFailureMessage, ex.Message);
+        Assert.Equal(0, f.WaitCount);
         f.Engine.Stop();
         Assert.Empty(f.Terminator.Calls);
     }
@@ -365,7 +413,8 @@ public class LiveCaptionsEngineTests
                 Windows,
                 Languages,
                 Sandbox,
-                Time);
+                Time,
+                wait: _ => WaitCount++);
         }
 
         public List<string> Events { get; }
@@ -377,6 +426,7 @@ public class LiveCaptionsEngineTests
         public FakeLanguages Languages { get; }
         public FakeSandbox Sandbox { get; }
         public FakeTime Time { get; }
+        public int WaitCount { get; private set; }
         public LiveCaptionsEngine Engine { get; }
     }
 
@@ -412,6 +462,7 @@ public class LiveCaptionsEngineTests
         public FakeProbe(List<string> events) => _events = events;
 
         public Dictionary<int, ProcessIdentity?> Results { get; } = new();
+        public Queue<ProcessIdentity?> QueuedResults { get; } = new();
         public List<int> ProbedIds { get; } = [];
         public Exception? Exception { get; set; }
 
@@ -422,6 +473,11 @@ public class LiveCaptionsEngineTests
             if (Exception is not null)
             {
                 throw Exception;
+            }
+
+            if (QueuedResults.Count > 0)
+            {
+                return QueuedResults.Dequeue();
             }
 
             return Results.TryGetValue(processId, out var identity) ? identity : null;
