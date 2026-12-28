@@ -4,6 +4,14 @@ A Windows 11 desktop app that shows live captions and their translation for a co
 two languages, for example English and Spanish. It was made for phone interpreting: both languages are listened to at the
 same time, and every sentence appears with its translation in one conversation.
 
+### [⬇ Download for Windows 11](../../releases/latest)
+
+On that page, click the file that ends in `.exe`. It is free. The steps are under [Install](#install).
+
+![The app captions and translates a call between an English and a Spanish speaker](pictures/live-captions.gif)
+
+*The call is made up. The captions and translations are real and not sped up.*
+
 ## What it does
 
 - Listens to two languages at the same time. You choose them on the main screen.
@@ -13,6 +21,8 @@ same time, and every sentence appears with its translation in one conversation.
 - Original and translation together, with copy buttons. The original can be hidden.
 - A small "captions only" window that stays on top of other windows.
 - Settings show what the computer needs, with buttons to install it or to open the right page.
+
+![The small captions window on top of another program](pictures/small-window.png)
 
 The conversation is not saved. Copy what you need before you close the app.
 
