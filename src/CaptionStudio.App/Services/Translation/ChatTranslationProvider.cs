@@ -24,7 +24,7 @@ namespace CaptionStudio.App.Services.Translation;
 /// text or the response body. Only caller cancellation propagates as an
 /// <see cref="OperationCanceledException"/>.
 /// </summary>
-public sealed class ChatTranslationProvider : ITranslationProvider
+public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadableProvider
 {
     private const string CannotConnectError = "Could not connect to the translation service.";
     private const string TimedOutError = "The translation service timed out.";
@@ -32,6 +32,8 @@ public sealed class ChatTranslationProvider : ITranslationProvider
     private const string NotFoundError = "The model or address was not found. Check that the model name is exactly the one your service shows.";
     private const string TooManyRequestsError = "Too many requests. Please try again later.";
     private const string UnreadableReplyError = "The service returned an unreadable reply.";
+
+    private static readonly TimeSpan PreloadTimeout = TimeSpan.FromSeconds(120);
 
     private static readonly Regex ThinkBlockPattern = new(
         "<think>.*?</think>",
@@ -118,6 +120,42 @@ public sealed class ChatTranslationProvider : ITranslationProvider
         }
     }
 
+    /// <inheritdoc/>
+    public async Task PreloadAsync(CancellationToken cancellationToken)
+    {
+        // Preload only loopback addresses or the conventional Ollama port;
+        // other remote servers are left untouched.
+        if (!options.BaseUrl.IsLoopback && options.BaseUrl.Port != 11434)
+        {
+            return;
+        }
+
+        using var timeoutCts = new CancellationTokenSource(PreloadTimeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using (var message = BuildPreloadRequest())
+            {
+                using (var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false))
+                {
+                    response.EnsureSuccessStatusCode();
+                }
+            }
+
+            // Check again after both request and response disposal. If the
+            // caller cancelled at any point before this method returned, its
+            // cancellation wins over a successful-looking response.
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (Exception)
+        {
+            // Connection, status, server and timeout failures are irrelevant
+            // to a preload. Preserve only cancellation requested by the caller.
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
     private static async Task<TranslationResult> ReadResponseAsync(
         HttpResponseMessage response,
         CancellationToken cancellationToken,
@@ -165,12 +203,35 @@ public sealed class ChatTranslationProvider : ITranslationProvider
             Content = new StringContent(json, Encoding.UTF8, "application/json"),
         };
 
+        AddAuthorization(message);
+        return message;
+    }
+
+    private HttpRequestMessage BuildPreloadRequest()
+    {
+        // The generate endpoint is at the server root, not below the
+        // OpenAI-compatible /v1 path used for translations.
+        var message = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri(options.BaseUrl, "/api/generate"))
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(
+                    new { model = options.Model, keep_alive = "10m" },
+                    JsonOptions),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        AddAuthorization(message);
+        return message;
+    }
+
+    private void AddAuthorization(HttpRequestMessage message)
+    {
         if (!string.IsNullOrWhiteSpace(options.ApiKey))
         {
             message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + options.ApiKey);
         }
-
-        return message;
     }
 
     private Uri BuildRequestUri()

@@ -141,13 +141,15 @@ public sealed class CaptionSessionFactory
             new TranslationPipelineOptions(
                 first.TranslationName,
                 second.TranslationName,
-                englishWorker.Translation.ContextSize));
+                englishWorker.Translation.ContextSize),
+            _time);
         var spanishToEnglish = new TranslationPipeline(
             spanishProvider,
             new TranslationPipelineOptions(
                 second.TranslationName,
                 first.TranslationName,
-                spanishWorker.Translation.ContextSize));
+                spanishWorker.Translation.ContextSize),
+            _time);
 
         var englishPreview = new PreviewTranslator(
             englishProvider,

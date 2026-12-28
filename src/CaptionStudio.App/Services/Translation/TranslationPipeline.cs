@@ -33,6 +33,8 @@ public sealed class TranslationPipeline : IAsyncDisposable
     /// </summary>
     private const string ProviderFailedError = "The translation failed.";
 
+    private static readonly TimeSpan PreloadInterval = TimeSpan.FromMinutes(4);
+
     private enum PipelineState
     {
         /// <summary>Not running; <see cref="Start"/> may begin a run.</summary>
@@ -51,6 +53,8 @@ public sealed class TranslationPipeline : IAsyncDisposable
 
     private readonly ITranslationProvider _provider;
     private readonly TranslationPipelineOptions _options;
+    private readonly TimeProvider _time;
+    private readonly IPreloadableProvider? _preloadableProvider;
     private readonly object _sync = new();
 
     // The last successful (source, translation) pairs, oldest first, at most
@@ -61,6 +65,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
     private Channel<CaptionSegment>? _queue;
     private CancellationTokenSource? _cancellation;
     private Task? _worker;
+    private Task? _preloadWorker;
 
     // The in-progress stop. A StopAsync/DisposeAsync call that arrives while
     // a stop is running awaits this same task; it is cleared once the stop
@@ -84,12 +89,18 @@ public sealed class TranslationPipeline : IAsyncDisposable
     /// </summary>
     /// <param name="provider">The backend that translates each segment.</param>
     /// <param name="options">Languages and context size for every request.</param>
-    public TranslationPipeline(ITranslationProvider provider, TranslationPipelineOptions options)
+    /// <param name="time">The clock used for preload delays; null uses the system clock.</param>
+    public TranslationPipeline(
+        ITranslationProvider provider,
+        TranslationPipelineOptions options,
+        TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(options);
         _provider = provider;
         _options = options;
+        _time = time ?? TimeProvider.System;
+        _preloadableProvider = provider as IPreloadableProvider;
     }
 
     /// <summary>
@@ -114,10 +125,21 @@ public sealed class TranslationPipeline : IAsyncDisposable
 
             CancellationTokenSource cancellation = new();
             Channel<CaptionSegment> queue = Channel.CreateUnbounded<CaptionSegment>();
+            TaskCompletionSource? firstPreload = _preloadableProvider is null
+                ? null
+                : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _cancellation = cancellation;
             _queue = queue;
             _state = PipelineState.Running;
-            _worker = Task.Run(() => RunWorkerAsync(queue, cancellation.Token));
+            if (firstPreload is not null)
+            {
+                _preloadWorker = Task.Run(() => RunPreloadWorkerAsync(
+                    _preloadableProvider!,
+                    cancellation.Token,
+                    firstPreload));
+            }
+
+            _worker = Task.Run(() => RunWorkerAsync(queue, cancellation.Token, firstPreload?.Task));
         }
     }
 
@@ -192,12 +214,14 @@ public sealed class TranslationPipeline : IAsyncDisposable
     private async Task StopCoreAsync()
     {
         Task? worker;
+        Task? preloadWorker;
         CancellationTokenSource? cancellation;
         Channel<CaptionSegment>? queue;
 
         lock (_sync)
         {
             worker = _worker;
+            preloadWorker = _preloadWorker;
             cancellation = _cancellation;
             queue = _queue;
         }
@@ -216,9 +240,17 @@ public sealed class TranslationPipeline : IAsyncDisposable
                 }
             }
 
-            if (worker is not null)
+            if (worker is not null && preloadWorker is not null)
+            {
+                await Task.WhenAll(worker, preloadWorker).ConfigureAwait(false);
+            }
+            else if (worker is not null)
             {
                 await worker.ConfigureAwait(false);
+            }
+            else if (preloadWorker is not null)
+            {
+                await preloadWorker.ConfigureAwait(false);
             }
         }
         finally
@@ -229,6 +261,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
                 _cancellation = null;
                 _queue = null;
                 _worker = null;
+                _preloadWorker = null;
                 _stopping = null;
                 _state = PipelineState.Stopped;
 
@@ -257,16 +290,38 @@ public sealed class TranslationPipeline : IAsyncDisposable
 
     /// <summary>
     /// The worker loop: reads segments one at a time, translates each with
-    /// the current context and raises the result. Ends quietly when the
-    /// cancellation token is cancelled (<see cref="StopAsync"/> or
-    /// <see cref="DisposeAsync"/>).
+    /// the current context and raises the result. The first segment waits for
+    /// the first preload attempt when the provider supports preloading. Ends
+    /// quietly when the cancellation token is cancelled (<see cref="StopAsync"/>
+    /// or <see cref="DisposeAsync"/>).
     /// </summary>
-    private async Task RunWorkerAsync(Channel<CaptionSegment> queue, CancellationToken cancellationToken)
+    private async Task RunWorkerAsync(
+        Channel<CaptionSegment> queue,
+        CancellationToken cancellationToken,
+        Task? firstPreload)
     {
         try
         {
             await foreach (CaptionSegment segment in queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                if (firstPreload is not null)
+                {
+                    try
+                    {
+                        await firstPreload.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // A failed first preload must not prevent translation.
+                    }
+
+                    firstPreload = null;
+                }
+
                 TranslatedSegment translated = await TranslateSegmentAsync(segment, cancellationToken).ConfigureAwait(false);
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -281,6 +336,53 @@ public sealed class TranslationPipeline : IAsyncDisposable
         catch (OperationCanceledException)
         {
             // The expected end after StopAsync or DisposeAsync.
+        }
+    }
+
+    /// <summary>
+    /// Runs preload attempts independently of translation. The first attempt
+    /// completes <paramref name="firstPreload"/> however it ends; later
+    /// attempts are separated by four minutes on <see cref="TimeProvider"/>.
+    /// All provider failures are contained here so they cannot end translation
+    /// or escape into <see cref="StopAsync"/>.
+    /// </summary>
+    private async Task RunPreloadWorkerAsync(
+        IPreloadableProvider provider,
+        CancellationToken cancellationToken,
+        TaskCompletionSource firstPreload)
+    {
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    await provider.PreloadAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // A preload is best-effort. In particular, a server that
+                    // does not implement the endpoint must not stop translation.
+                }
+
+                firstPreload.TrySetResult();
+                await Task.Delay(PreloadInterval, _time, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // StopAsync or DisposeAsync cancelled the preload or its delay.
+        }
+        catch (Exception)
+        {
+            // No preload failure may escape the background worker.
+        }
+        finally
+        {
+            // Also release a segment waiting on the first attempt if the
+            // worker ends because of cancellation or an unexpected failure.
+            firstPreload.TrySetResult();
         }
     }
 

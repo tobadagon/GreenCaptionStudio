@@ -514,7 +514,13 @@ public sealed class TranslationSettingsViewModel : ViewModelBase
                     options.ApiKey = _secrets.Get(SecretName);
                 }
 
-                result = await _createProvider(options).TranslateAsync(request);
+                ITranslationProvider provider = _createProvider(options);
+                if (provider is IPreloadableProvider preloadable)
+                {
+                    await preloadable.PreloadAsync(CancellationToken.None);
+                }
+
+                result = await provider.TranslateAsync(request);
             }
 
             if (result.IsSuccess && !string.IsNullOrWhiteSpace(result.Text))

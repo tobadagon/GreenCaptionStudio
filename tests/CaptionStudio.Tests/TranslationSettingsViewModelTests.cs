@@ -19,6 +19,7 @@ public class TranslationSettingsViewModelTests
 {
     private const string StoredKey = "stored-key-123";
     private const string TypedKey = "typed-key-456";
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
 
     private static AppConfig NewConfig() => AppConfig.CreateDefault(@"X:\data");
 
@@ -1118,6 +1119,32 @@ public class TranslationSettingsViewModelTests
     }
 
     [Fact]
+    public async Task TestAsync_PreloadableProvider_AwaitsPreloadAndKeepsBusy()
+    {
+        var provider = new FakePreloadableTranslationProvider();
+        var vm = NewViewModel(provider: provider);
+        vm.BaseUrl = "http://localhost:11434/v1";
+        vm.Model = "gpt-test";
+
+        Task test = vm.TestAsync();
+        try
+        {
+            await provider.PreloadStarted.WaitAsync(WaitTimeout);
+            Assert.True(vm.IsBusy);
+            Assert.Equal(0, provider.CallCount);
+        }
+        finally
+        {
+            provider.ReleasePreload();
+        }
+
+        await test.WaitAsync(WaitTimeout);
+        Assert.Equal(1, provider.PreloadCount);
+        Assert.Equal(1, provider.CallCount);
+        Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
     public async Task TestAsync_SavesNothing()
     {
         var configStore = new FakeConfigStore();
@@ -1318,7 +1345,7 @@ public class TranslationSettingsViewModelTests
         }
     }
 
-    private sealed class FakeTranslationProvider : ITranslationProvider
+    private class FakeTranslationProvider : ITranslationProvider
     {
         public int CallCount { get; private set; }
         public TranslationResult Result { get; init; } = TranslationResult.Ok("¡Buenos días!");
@@ -1337,6 +1364,27 @@ public class TranslationSettingsViewModelTests
 
             return Task.FromResult(Result);
         }
+    }
+
+    private sealed class FakePreloadableTranslationProvider : FakeTranslationProvider, IPreloadableProvider
+    {
+        private readonly TaskCompletionSource _preloadStarted = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _preloadRelease = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int PreloadCount { get; private set; }
+
+        public Task PreloadStarted => _preloadStarted.Task;
+
+        public async Task PreloadAsync(CancellationToken cancellationToken)
+        {
+            PreloadCount++;
+            _preloadStarted.TrySetResult();
+            await _preloadRelease.Task.WaitAsync(cancellationToken);
+        }
+
+        public void ReleasePreload() => _preloadRelease.TrySetResult();
     }
 
     private sealed class FakeGoogleProvider : ITranslationProvider

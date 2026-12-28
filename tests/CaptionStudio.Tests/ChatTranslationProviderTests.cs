@@ -212,6 +212,120 @@ public class ChatTranslationProviderTests
         Assert.False(http.DefaultRequestHeaders.Contains("Authorization"));
     }
 
+    // --------------------------------------------------------------- preload
+
+    [Fact]
+    public async Task PreloadAsync_LocalAddress_SendsOnlyModelAndKeepAliveWithKey()
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, "{}"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(
+            baseUrl: "http://localhost:1234/v1",
+            apiKey: "secret-key"));
+
+        await provider.PreloadAsync(CancellationToken.None);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://localhost:1234/api/generate", request.RequestUri!.ToString());
+        Assert.Equal(
+            """{"model":"test-model","keep_alive":"10m"}""",
+            Assert.Single(handler.RequestBodies));
+        Assert.Equal(new[] { "Bearer secret-key" }, request.Headers.GetValues("Authorization"));
+    }
+
+    [Theory]
+    [InlineData("http://localhost:1234/v1", 1)]
+    [InlineData("http://127.0.0.1:11434/v1", 1)]
+    [InlineData("https://example.com:11434/v1", 1)]
+    [InlineData("https://example.com/v1", 0)]
+    [InlineData("http://192.168.1.50:1234/v1", 0)]
+    public async Task PreloadAsync_AddressGate_SendsOnlyForLoopbackOrOllamaPort(
+        string baseUrl,
+        int expectedRequests)
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.OK, "{}"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(baseUrl: baseUrl));
+
+        await provider.PreloadAsync(CancellationToken.None);
+
+        Assert.Equal(expectedRequests, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task PreloadAsync_HttpFailure_IsIgnored()
+    {
+        var handler = new FakeHandler(Replying(HttpStatusCode.InternalServerError, "failed"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        await provider.PreloadAsync(CancellationToken.None);
+
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task PreloadAsync_ConnectionFailure_IsIgnored()
+    {
+        var handler = new FakeHandler((_, _) => throw new HttpRequestException("connect failed"));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        await provider.PreloadAsync(CancellationToken.None);
+
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task PreloadAsync_CallerCancellation_Throws()
+    {
+        using var cts = new CancellationTokenSource();
+        var handler = new FakeHandler((request, cancellationToken) =>
+        {
+            cts.Cancel();
+            return WaitingForCancellation()(request, cancellationToken);
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => provider.PreloadAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task PreloadAsync_IsNotLimitedByTranslationTimeout()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken handlerToken = default;
+        var handler = new FakeHandler(async (_, cancellationToken) =>
+        {
+            handlerToken = cancellationToken;
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken);
+            return JsonReply(HttpStatusCode.OK, "{}");
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(timeout: TimeSpan.FromMilliseconds(50)));
+
+        Task preload = provider.PreloadAsync(CancellationToken.None);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(250);
+
+            Assert.False(preload.IsCompleted);
+            Assert.False(handlerToken.IsCancellationRequested);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await preload.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     // --------------------------------------------------------------- reply
 
     [Theory]

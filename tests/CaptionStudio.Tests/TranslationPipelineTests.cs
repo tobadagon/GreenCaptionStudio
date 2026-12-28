@@ -453,6 +453,186 @@ public class TranslationPipelineTests
         Assert.Throws<ObjectDisposedException>(() => pipeline.Start());
     }
 
+    // ---- preloading ----
+
+    [Fact]
+    public async Task Start_FirstSegmentWaitsForInitialPreload()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        var results = new ResultCollector();
+        pipeline.SegmentTranslated += (_, r) => results.Add(r);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Assert.True(pipeline.Enqueue(Seg(1)));
+
+            // The preload is still gated, so no translation request may arrive.
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                provider.Translations.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(50)));
+            Assert.Empty(provider.Translations.Requests);
+
+            provider.CompletePreload(0);
+            await provider.Translations.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+            provider.Translations.Requests[0].Completion.TrySetResult(TranslationResult.Ok("one"));
+            await results.WaitForCount(1).WaitAsync(WaitTimeout);
+            Assert.Equal("one", Assert.Single(results.Results).Translation);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Preload_RepeatsOnFakeClock_AndDoesNotBlockLaterSegments()
+    {
+        var time = new FakeTimeProvider();
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options, time);
+        var results = new ResultCollector();
+        pipeline.SegmentTranslated += (_, r) => results.Add(r);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            provider.CompletePreload(0);
+            await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+
+            Assert.True(pipeline.Enqueue(Seg(1)));
+            await provider.Translations.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+            provider.Translations.Requests[0].Completion.TrySetResult(TranslationResult.Ok("one"));
+            await results.WaitForCount(1).WaitAsync(WaitTimeout);
+
+            time.Advance(TimeSpan.FromMinutes(4));
+            await provider.WaitForPreloadCount(2).WaitAsync(WaitTimeout);
+
+            // The second preload is still gated; the next segment must not wait for it.
+            Assert.True(pipeline.Enqueue(Seg(2)));
+            await provider.Translations.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+            provider.Translations.Requests[1].Completion.TrySetResult(TranslationResult.Ok("two"));
+            await results.WaitForCount(2).WaitAsync(WaitTimeout);
+            Assert.Equal(["one", "two"], results.Results.Select(r => r.Translation));
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task StopAsync_DuringPreloadDelay_CancelsWaitAndPreventsAnotherPreload()
+    {
+        var time = new FakeTimeProvider();
+        var provider = new FakePreloadableProvider();
+        var pipeline = new TranslationPipeline(provider, Options, time);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+
+            await pipeline.StopAsync().WaitAsync(WaitTimeout);
+
+            time.Advance(TimeSpan.FromMinutes(4));
+            Assert.Single(provider.Preloads);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task PreloadException_DoesNotPreventTranslationOrStop()
+    {
+        var provider = new FakePreloadableProvider
+        {
+            PreloadException = new InvalidOperationException("preload failed"),
+        };
+        var pipeline = new TranslationPipeline(provider, Options);
+        var results = new ResultCollector();
+        pipeline.SegmentTranslated += (_, r) => results.Add(r);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Assert.True(pipeline.Enqueue(Seg(1)));
+            await provider.Translations.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+            provider.Translations.Requests[0].Completion.TrySetResult(TranslationResult.Ok("one"));
+            await results.WaitForCount(1).WaitAsync(WaitTimeout);
+
+            await pipeline.StopAsync().WaitAsync(WaitTimeout);
+            Assert.Equal("one", Assert.Single(results.Results).Translation);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task StopAsync_WaitsForPreload_CancelsIt_AndAllowsRestart()
+    {
+        var time = new FakeTimeProvider();
+        var provider = new FakePreloadableProvider
+        {
+            GatePreloads = true,
+            IgnorePreloadCancellation = true,
+        };
+        var pipeline = new TranslationPipeline(provider, Options, time);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task firstStop = pipeline.StopAsync();
+            Assert.False(firstStop.IsCompleted);
+            Assert.True(provider.Preloads[0].CancellationToken.IsCancellationRequested);
+
+            provider.CompletePreload(0);
+            await firstStop.WaitAsync(WaitTimeout);
+
+            pipeline.Start();
+            await provider.WaitForPreloadCount(2).WaitAsync(WaitTimeout);
+            provider.CompletePreload(1);
+            await pipeline.StopAsync().WaitAsync(WaitTimeout);
+            Assert.Equal(2, provider.Preloads.Count);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DuringPreload_CancelsItAndWaitsForCompletion()
+    {
+        var provider = new FakePreloadableProvider
+        {
+            GatePreloads = true,
+            IgnorePreloadCancellation = true,
+        };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+
+            Task dispose = pipeline.DisposeAsync().AsTask();
+            Assert.True(provider.Preloads[0].CancellationToken.IsCancellationRequested);
+            Assert.False(dispose.IsCompleted);
+
+            provider.CompletePreload(0);
+            await dispose.WaitAsync(WaitTimeout);
+        }
+        finally
+        {
+            provider.CompletePreload(0);
+            await pipeline.DisposeAsync();
+        }
+    }
+
     // ---- helpers ----
 
     /// <summary>
@@ -535,6 +715,287 @@ public class TranslationPipelineTests
         {
             public TaskCompletionSource<TranslationResult> Completion { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    /// <summary>A translation provider with independently controlled preload attempts.</summary>
+    private sealed class FakePreloadableProvider : ITranslationProvider, IPreloadableProvider
+    {
+        private readonly object _sync = new();
+        private readonly List<PendingPreload> _preloads = [];
+        private readonly List<(int Count, TaskCompletionSource Gate)> _waiters = [];
+        private readonly FakeProvider _translations = new();
+
+        public FakeProvider Translations => _translations;
+
+        public bool GatePreloads { get; init; }
+
+        public bool IgnorePreloadCancellation { get; init; }
+
+        public Exception? PreloadException { get; init; }
+
+        public IReadOnlyList<PendingPreload> Preloads
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _preloads.ToArray();
+                }
+            }
+        }
+
+        public Task<TranslationResult> TranslateAsync(
+            TranslationRequest request, CancellationToken cancellationToken = default) =>
+            _translations.TranslateAsync(request, cancellationToken);
+
+        public async Task PreloadAsync(CancellationToken cancellationToken)
+        {
+            PendingPreload pending = new(cancellationToken);
+            lock (_sync)
+            {
+                _preloads.Add(pending);
+                NotifyWaitersLocked();
+            }
+
+            if (PreloadException is not null)
+            {
+                throw PreloadException;
+            }
+
+            if (GatePreloads)
+            {
+                if (IgnorePreloadCancellation)
+                {
+                    await pending.Completion.Task.ConfigureAwait(false);
+                }
+                else
+                {
+                    await pending.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        public Task WaitForPreloadCount(int count)
+        {
+            lock (_sync)
+            {
+                if (_preloads.Count >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((count, gate));
+                return gate.Task;
+            }
+        }
+
+        public void CompletePreload(int index) => Preloads[index].Completion.TrySetResult();
+
+        private void NotifyWaitersLocked()
+        {
+            for (int i = _waiters.Count - 1; i >= 0; i--)
+            {
+                if (_preloads.Count >= _waiters[i].Count)
+                {
+                    _waiters[i].Gate.TrySetResult();
+                    _waiters.RemoveAt(i);
+                }
+            }
+        }
+
+        public sealed record PendingPreload(CancellationToken CancellationToken)
+        {
+            public TaskCompletionSource Completion { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    /// <summary>A clock whose timers fire only when <see cref="Advance"/> is called.</summary>
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private readonly object _sync = new();
+        private readonly List<FakeTimer> _timers = [];
+        private readonly List<(int Count, TaskCompletionSource Gate)> _waiters = [];
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        private long _elapsedTicks;
+        private int _timerCount;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_sync)
+            {
+                return _now;
+            }
+        }
+
+        public override long GetTimestamp()
+        {
+            lock (_sync)
+            {
+                return _elapsedTicks;
+            }
+        }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            FakeTimer timer = new(this, callback, state);
+            lock (_sync)
+            {
+                timer.Change(dueTime, period);
+                _timers.Add(timer);
+                _timerCount++;
+                NotifyWaitersLocked();
+            }
+
+            return timer;
+        }
+
+        public void Advance(TimeSpan amount)
+        {
+            List<FakeTimer> due = [];
+            long now;
+            lock (_sync)
+            {
+                _now = _now + amount;
+                _elapsedTicks += amount.Ticks;
+                now = _elapsedTicks;
+                foreach (FakeTimer timer in _timers)
+                {
+                    if (timer.IsDue(now))
+                    {
+                        due.Add(timer);
+                    }
+                }
+            }
+
+            foreach (FakeTimer timer in due)
+            {
+                timer.Fire(now);
+            }
+        }
+
+        public Task WaitForTimerCount(int count)
+        {
+            lock (_sync)
+            {
+                if (_timerCount >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((count, gate));
+                return gate.Task;
+            }
+        }
+
+        private void NotifyWaitersLocked()
+        {
+            for (int i = _waiters.Count - 1; i >= 0; i--)
+            {
+                if (_timerCount >= _waiters[i].Count)
+                {
+                    _waiters[i].Gate.TrySetResult();
+                    _waiters.RemoveAt(i);
+                }
+            }
+        }
+
+        private sealed class FakeTimer : ITimer
+        {
+            private readonly FakeTimeProvider _time;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+            private readonly object _sync = new();
+            private long _due = long.MaxValue;
+            private TimeSpan _period = Timeout.InfiniteTimeSpan;
+            private bool _disposed;
+
+            public FakeTimer(FakeTimeProvider time, TimerCallback callback, object? state)
+            {
+                _time = time;
+                _callback = callback;
+                _state = state;
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (dueTime < TimeSpan.Zero && dueTime != Timeout.InfiniteTimeSpan ||
+                    period < TimeSpan.Zero && period != Timeout.InfiniteTimeSpan)
+                {
+                    throw new ArgumentOutOfRangeException();
+                }
+
+                long now = _time.GetTimestamp();
+                bool fireNow;
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        return false;
+                    }
+
+                    _due = dueTime == Timeout.InfiniteTimeSpan ? long.MaxValue : now + dueTime.Ticks;
+                    _period = period;
+                    fireNow = _due <= now;
+                }
+
+                if (fireNow)
+                {
+                    ThreadPool.QueueUserWorkItem(_ => Fire(now));
+                }
+
+                return true;
+            }
+
+            public bool IsDue(long now)
+            {
+                lock (_sync)
+                {
+                    return !_disposed && _due <= now;
+                }
+            }
+
+            public void Fire(long now)
+            {
+                lock (_sync)
+                {
+                    if (_disposed || _due > now)
+                    {
+                        return;
+                    }
+
+                    if (_period == Timeout.InfiniteTimeSpan)
+                    {
+                        _disposed = true;
+                    }
+                    else
+                    {
+                        _due = now + _period.Ticks;
+                    }
+                }
+
+                _callback(_state);
+            }
+
+            public void Dispose()
+            {
+                lock (_sync)
+                {
+                    _disposed = true;
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 
