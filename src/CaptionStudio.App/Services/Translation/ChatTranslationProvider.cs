@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CaptionStudio.App.Models;
 using CaptionStudio.App.Services.Abstractions;
@@ -10,8 +11,11 @@ namespace CaptionStudio.App.Services.Translation;
 
 /// <summary>
 /// Translation provider for any OpenAI-compatible chat completions API
-/// (OpenAI, Ollama, LM Studio and others). Posts one request per caption
-/// text and never logs anything.
+/// (OpenAI, Ollama, LM Studio and others). Posts chat completion requests
+/// and never logs anything. Requests send "reasoning_effort":"none" to
+/// disable model thinking. A 400 or 422 response to a request carrying that
+/// field triggers one retry without it; a successful retry makes later
+/// requests omit the field. Other statuses are not retried.
 ///
 /// Failure policy: expected failures (no connection, timeout, rejected key,
 /// missing model or address, rate limit, other status codes, unreadable
@@ -43,6 +47,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider
 
     private readonly HttpClient http;
     private readonly ChatProviderOptions options;
+    private volatile bool omitReasoningEffort;
 
     /// <summary>
     /// Creates the provider. The HttpClient is supplied by the caller and
@@ -73,16 +78,28 @@ public sealed class ChatTranslationProvider : ITranslationProvider
 
         try
         {
-            using var message = BuildRequest(request, symbolDelimited);
-            using var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
+            var includeReasoningEffort = !omitReasoningEffort;
+            using (var message = BuildRequest(request, symbolDelimited, includeReasoningEffort))
+            using (var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false))
             {
-                return TranslationResult.Fail(DescribeStatus(response.StatusCode));
+                if (!includeReasoningEffort ||
+                    (response.StatusCode != HttpStatusCode.BadRequest &&
+                     response.StatusCode != HttpStatusCode.UnprocessableEntity))
+                {
+                    return await ReadResponseAsync(response, linkedCts.Token, symbolDelimited).ConfigureAwait(false);
+                }
             }
 
-            var body = await response.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
-            return ParseReply(body, symbolDelimited);
+            using (var message = BuildRequest(request, symbolDelimited, false))
+            using (var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false))
+            {
+                if (response.IsSuccessStatusCode)
+                {
+                    omitReasoningEffort = true;
+                }
+
+                return await ReadResponseAsync(response, linkedCts.Token, symbolDelimited).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -101,7 +118,24 @@ public sealed class ChatTranslationProvider : ITranslationProvider
         }
     }
 
-    private HttpRequestMessage BuildRequest(TranslationRequest request, bool symbolDelimited)
+    private static async Task<TranslationResult> ReadResponseAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken,
+        bool symbolDelimited)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            return TranslationResult.Fail(DescribeStatus(response.StatusCode));
+        }
+
+        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        return ParseReply(body, symbolDelimited);
+    }
+
+    private HttpRequestMessage BuildRequest(
+        TranslationRequest request,
+        bool symbolDelimited,
+        bool includeReasoningEffort)
     {
         var systemPrompt = options.PromptTemplate
             .Replace("{source}", request.SourceLanguage)
@@ -118,7 +152,12 @@ public sealed class ChatTranslationProvider : ITranslationProvider
 
         messages.Add(new ChatMessage("user", Wrap(request.Text)));
 
-        var payload = new ChatRequest(options.Model, options.Temperature, false, messages);
+        var payload = new ChatRequest(
+            options.Model,
+            options.Temperature,
+            false,
+            includeReasoningEffort ? "none" : null,
+            messages);
         var json = JsonSerializer.Serialize(payload, JsonOptions);
 
         var message = new HttpRequestMessage(HttpMethod.Post, BuildRequestUri())
@@ -231,5 +270,11 @@ public sealed class ChatTranslationProvider : ITranslationProvider
 
     private sealed record ChatMessage(string Role, string Content);
 
-    private sealed record ChatRequest(string Model, double Temperature, bool Stream, IReadOnlyList<ChatMessage> Messages);
+    private sealed record ChatRequest(
+        string Model,
+        double Temperature,
+        bool Stream,
+        [property: JsonPropertyName("reasoning_effort"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? ReasoningEffort,
+        IReadOnlyList<ChatMessage> Messages);
 }

@@ -47,9 +47,84 @@ public class ChatTranslationProviderTests
         var body = Assert.Single(handler.RequestBodies);
         Assert.Equal(
             """
-            {"model":"test-model","temperature":0.2,"stream":false,"messages":[{"role":"system","content":"Translate English to Spanish."},{"role":"user","content":"Hello"},{"role":"assistant","content":"Hola"},{"role":"user","content":"Goodbye"},{"role":"assistant","content":"Hasta luego"},{"role":"user","content":"Thank you"}]}
+            {"model":"test-model","temperature":0.2,"stream":false,"reasoning_effort":"none","messages":[{"role":"system","content":"Translate English to Spanish."},{"role":"user","content":"Hello"},{"role":"assistant","content":"Hola"},{"role":"user","content":"Goodbye"},{"role":"assistant","content":"Hasta luego"},{"role":"user","content":"Thank you"}]}
             """,
             body);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task TranslateAsync_ReasoningEffortRejected_RetriesWithoutFieldAndRemembers(
+        HttpStatusCode status)
+    {
+        var attempt = 0;
+        var handler = new FakeHandler((_, _) =>
+        {
+            attempt++;
+            return Task.FromResult(attempt == 1
+                ? JsonReply(status, "{\"error\":\"unsupported\"}")
+                : JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola")));
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var first = await provider.TranslateAsync(Request());
+        var second = await provider.TranslateAsync(Request("Next caption"));
+
+        Assert.True(first.IsSuccess);
+        Assert.Equal("hola", first.Text);
+        Assert.True(second.IsSuccess);
+        Assert.Equal(3, handler.Requests.Count);
+        using (var document = JsonDocument.Parse(handler.RequestBodies[0]))
+        {
+            Assert.Equal("none", document.RootElement.GetProperty("reasoning_effort").GetString());
+        }
+        using (var document = JsonDocument.Parse(handler.RequestBodies[1]))
+        {
+            Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+        }
+        using (var document = JsonDocument.Parse(handler.RequestBodies[2]))
+        {
+            Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+        }
+    }
+
+    [Fact]
+    public async Task TranslateAsync_FailedReasoningEffortRetry_ReportsErrorAndKeepsField()
+    {
+        var attempt = 0;
+        var handler = new FakeHandler((_, _) =>
+        {
+            attempt++;
+            return Task.FromResult(attempt switch
+            {
+                1 => JsonReply(HttpStatusCode.BadRequest, "{\"error\":\"unsupported\"}"),
+                2 => JsonReply(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}"),
+                _ => JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola")),
+            });
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var first = await provider.TranslateAsync(Request());
+
+        Assert.False(first.IsSuccess);
+        Assert.Equal("The service returned status 500.", first.Error);
+        Assert.Equal(2, handler.Requests.Count);
+
+        var second = await provider.TranslateAsync(Request("Next caption"));
+
+        Assert.True(second.IsSuccess);
+        Assert.Equal(3, handler.Requests.Count);
+        using (var document = JsonDocument.Parse(handler.RequestBodies[1]))
+        {
+            Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+        }
+        using (var document = JsonDocument.Parse(handler.RequestBodies[2]))
+        {
+            Assert.Equal("none", document.RootElement.GetProperty("reasoning_effort").GetString());
+        }
     }
 
     [Fact]
@@ -254,6 +329,7 @@ public class ChatTranslationProviderTests
         Assert.False(result.IsSuccess);
         Assert.Null(result.Text);
         Assert.Equal(expected, result.Error);
+        Assert.Single(handler.Requests);
     }
 
     [Fact]
@@ -326,6 +402,32 @@ public class ChatTranslationProviderTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => provider.TranslateAsync(Request(), cts.Token));
+    }
+
+    [Fact]
+    public async Task TranslateAsync_CallerCancelsDuringReasoningEffortRetry_Throws()
+    {
+        using var cts = new CancellationTokenSource();
+        var attempt = 0;
+        var wait = WaitingForCancellation();
+        var handler = new FakeHandler((request, cancellationToken) =>
+        {
+            attempt++;
+            if (attempt == 1)
+            {
+                return Task.FromResult(JsonReply(HttpStatusCode.BadRequest, "{\"error\":\"unsupported\"}"));
+            }
+
+            cts.Cancel();
+            return wait(request, cancellationToken);
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => provider.TranslateAsync(Request(), cts.Token));
+
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Fact]
