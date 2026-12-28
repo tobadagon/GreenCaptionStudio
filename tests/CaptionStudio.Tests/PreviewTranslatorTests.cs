@@ -166,6 +166,69 @@ public class PreviewTranslatorTests
     }
 
     [Fact]
+    public async Task ClockMovedBackDuringMinimumInterval_DoesNotDelayNextRequest()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time, Interval);
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        translator.Update(1, "newest text");
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("first translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+        await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+
+        time.MoveWallClock(TimeSpan.FromHours(-1));
+        translator.Update(1, "after clock move");
+        await time.WaitForTimerCount(2).WaitAsync(WaitTimeout);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await Task.Yield();
+        Assert.Single(provider.Requests);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await provider.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+        Assert.Equal("after clock move", provider.Requests[1].Request.Text);
+        provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("new translation"));
+        await results.WaitForCount(2).WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task ClockMovedForwardDuringMinimumInterval_DoesNotSkipNextRequest()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time, Interval);
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        translator.Update(1, "newest text");
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("first translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+        await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+
+        time.MoveWallClock(TimeSpan.FromHours(1));
+        translator.Update(1, "after clock move");
+        await time.WaitForTimerCount(2).WaitAsync(WaitTimeout);
+        Assert.Single(provider.Requests);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await Task.Yield();
+        Assert.Single(provider.Requests);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await provider.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+        Assert.Equal("after clock move", provider.Requests[1].Request.Text);
+        provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("new translation"));
+        await results.WaitForCount(2).WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task AnswerForAnotherSentence_IsDropped()
     {
         var provider = new FakeProvider();
@@ -229,6 +292,40 @@ public class PreviewTranslatorTests
         provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("final translation"));
         await results.WaitForCount(1).WaitAsync(WaitTimeout);
         Assert.Equal("final translation", Assert.Single(results.Results).Translation);
+    }
+
+    [Fact]
+    public async Task ClockMovedBackDuringFailurePause_DoesNotDelayNextRequest()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            TimeSpan.Zero,
+            FailurePause);
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        translator.Update(1, "newest text");
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Fail("no translation"));
+        await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+
+        time.MoveWallClock(TimeSpan.FromHours(-1));
+        translator.Update(1, "after clock move");
+        await time.WaitForTimerCount(2).WaitAsync(WaitTimeout);
+
+        time.Advance(FailurePause - TimeSpan.FromSeconds(1));
+        await Task.Yield();
+        Assert.Single(provider.Requests);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await provider.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+        Assert.Equal("after clock move", provider.Requests[1].Request.Text);
+        provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("final translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
     }
 
     [Fact]
@@ -440,13 +537,17 @@ public class PreviewTranslatorTests
         }
     }
 
-    /// <summary>A clock whose timers fire only when <see cref="Advance"/> is called.</summary>
+    /// <summary>
+    /// A clock whose timers fire only when <see cref="Advance"/> is called.
+    /// Wall-clock moves do not change elapsed time.
+    /// </summary>
     private sealed class FakeTimeProvider : TimeProvider
     {
         private readonly object _sync = new();
         private readonly List<FakeTimer> _timers = [];
         private readonly List<(int Count, TaskCompletionSource Gate)> _waiters = [];
         private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        private long _elapsedTicks;
         private int _timerCount;
 
         public override DateTimeOffset GetUtcNow()
@@ -456,6 +557,16 @@ public class PreviewTranslatorTests
                 return _now;
             }
         }
+
+        public override long GetTimestamp()
+        {
+            lock (_sync)
+            {
+                return _elapsedTicks;
+            }
+        }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
         public override ITimer CreateTimer(
             TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -474,14 +585,23 @@ public class PreviewTranslatorTests
             return timer;
         }
 
-        public void Advance(TimeSpan amount)
+        public void MoveWallClock(TimeSpan amount)
         {
-            List<FakeTimer> due = [];
-            DateTimeOffset now;
             lock (_sync)
             {
                 _now = _now + amount;
-                now = _now;
+            }
+        }
+
+        public void Advance(TimeSpan amount)
+        {
+            List<FakeTimer> due = [];
+            long now;
+            lock (_sync)
+            {
+                _now = _now + amount;
+                _elapsedTicks += amount.Ticks;
+                now = _elapsedTicks;
                 foreach (FakeTimer timer in _timers)
                 {
                     if (timer.IsDue(now))
@@ -530,7 +650,7 @@ public class PreviewTranslatorTests
             private readonly TimerCallback _callback;
             private readonly object? _state;
             private readonly object _sync = new();
-            private DateTimeOffset _due = DateTimeOffset.MaxValue;
+            private long _due = long.MaxValue;
             private TimeSpan _period = Timeout.InfiniteTimeSpan;
             private bool _disposed;
 
@@ -549,7 +669,7 @@ public class PreviewTranslatorTests
                     throw new ArgumentOutOfRangeException();
                 }
 
-                DateTimeOffset now = _time.GetUtcNow();
+                long now = _time.GetTimestamp();
                 bool fireNow;
                 lock (_sync)
                 {
@@ -558,7 +678,7 @@ public class PreviewTranslatorTests
                         return false;
                     }
 
-                    _due = dueTime == Timeout.InfiniteTimeSpan ? DateTimeOffset.MaxValue : now + dueTime;
+                    _due = dueTime == Timeout.InfiniteTimeSpan ? long.MaxValue : now + dueTime.Ticks;
                     _period = period;
                     fireNow = _due <= now;
                 }
@@ -571,7 +691,7 @@ public class PreviewTranslatorTests
                 return true;
             }
 
-            public bool IsDue(DateTimeOffset now)
+            public bool IsDue(long now)
             {
                 lock (_sync)
                 {
@@ -579,7 +699,7 @@ public class PreviewTranslatorTests
                 }
             }
 
-            public void Fire(DateTimeOffset now)
+            public void Fire(long now)
             {
                 lock (_sync)
                 {
@@ -594,7 +714,7 @@ public class PreviewTranslatorTests
                     }
                     else
                     {
-                        _due = now + _period;
+                        _due = now + _period.Ticks;
                     }
                 }
 

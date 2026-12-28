@@ -40,8 +40,9 @@ public sealed class PreviewTranslator : IAsyncDisposable
     private long _epoch;
     private bool _disposed;
     private bool _hasRequestStart;
-    private DateTimeOffset _lastRequestStart;
-    private DateTimeOffset _failureUntil = DateTimeOffset.MinValue;
+    private long _lastRequestStart;
+    private bool _hasFailure;
+    private long _failureStart;
 
     /// <summary>
     /// Raised for a successful, non-empty translation whose sentence is still
@@ -189,12 +190,24 @@ public sealed class PreviewTranslator : IAsyncDisposable
         _change = NewChange();
     }
 
-    private DateTimeOffset NextRequestTimeLocked()
+    private TimeSpan NextRequestDelayLocked()
     {
-        DateTimeOffset next = _hasRequestStart
-            ? _lastRequestStart + _minInterval
-            : DateTimeOffset.MinValue;
-        return _failureUntil > next ? _failureUntil : next;
+        TimeSpan delay = TimeSpan.Zero;
+        if (_hasRequestStart)
+        {
+            delay = _minInterval - _time.GetElapsedTime(_lastRequestStart);
+        }
+
+        if (_hasFailure)
+        {
+            TimeSpan failureDelay = _failurePause - _time.GetElapsedTime(_failureStart);
+            if (failureDelay > delay)
+            {
+                delay = failureDelay;
+            }
+        }
+
+        return delay;
     }
 
     /// <summary>
@@ -219,15 +232,14 @@ public sealed class PreviewTranslator : IAsyncDisposable
                 change = _change.Task;
                 if (_active is null && _waiting is TextUpdate pending)
                 {
-                    DateTimeOffset now = _time.GetUtcNow();
-                    DateTimeOffset next = NextRequestTimeLocked();
-                    if (now >= next)
+                    TimeSpan nextDelay = NextRequestDelayLocked();
+                    if (nextDelay <= TimeSpan.Zero)
                     {
-                        request = StartRequestLocked(pending, now);
+                        request = StartRequestLocked(pending);
                     }
                     else
                     {
-                        delay = next - now;
+                        delay = nextDelay;
                     }
                 }
             }
@@ -242,13 +254,13 @@ public sealed class PreviewTranslator : IAsyncDisposable
         }
     }
 
-    private Request StartRequestLocked(TextUpdate pending, DateTimeOffset now)
+    private Request StartRequestLocked(TextUpdate pending)
     {
         CancellationTokenSource cancellation = new();
         Request request = new(pending.Sentence, pending.Text, _epoch, cancellation);
         _active = request;
         _waiting = null;
-        _lastRequestStart = now;
+        _lastRequestStart = _time.GetTimestamp();
         _hasRequestStart = true;
         return request;
     }
@@ -341,7 +353,8 @@ public sealed class PreviewTranslator : IAsyncDisposable
                 }
                 else
                 {
-                    _failureUntil = _time.GetUtcNow() + _failurePause;
+                    _failureStart = _time.GetTimestamp();
+                    _hasFailure = true;
                 }
             }
         }
