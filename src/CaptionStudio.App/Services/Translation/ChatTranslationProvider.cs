@@ -137,11 +137,11 @@ public sealed class ChatTranslationProvider : ITranslationProvider
     private Uri BuildRequestUri()
     {
         // Works with or without a trailing slash on the base URL.
-        var trimmed = options.BaseUrl.ToString().TrimEnd('/');
+        var trimmed = options.BaseUrl.GetLeftPart(UriPartial.Path).TrimEnd('/');
         var suffix = options.BaseUrl.AbsolutePath == "/"
             ? "/v1/chat/completions"
             : "/chat/completions";
-        return new Uri(trimmed + suffix, UriKind.Absolute);
+        return new Uri(trimmed + suffix + options.BaseUrl.Query, UriKind.Absolute);
     }
 
     private static string DescribeStatus(HttpStatusCode status) => status switch

@@ -87,6 +87,12 @@ public class ChatTranslationProviderTests
     [InlineData("http://localhost:1234/v1", "http://localhost:1234/v1/chat/completions")]
     [InlineData("http://localhost:1234/v1/", "http://localhost:1234/v1/chat/completions")]
     [InlineData("http://localhost:1234/api/v2", "http://localhost:1234/api/v2/chat/completions")]
+    [InlineData("https://example.com/openai/v1?api-version=preview", "https://example.com/openai/v1/chat/completions?api-version=preview")]
+    [InlineData("http://127.0.0.1:11434?x=1", "http://127.0.0.1:11434/v1/chat/completions?x=1")]
+    [InlineData("http://127.0.0.1:11434/?x=1", "http://127.0.0.1:11434/v1/chat/completions?x=1")]
+    [InlineData("http://localhost:1234/v1/?x=1", "http://localhost:1234/v1/chat/completions?x=1")]
+    [InlineData("https://example.com/openai/v1?api-version=preview#fragment", "https://example.com/openai/v1/chat/completions?api-version=preview")]
+    [InlineData("http://localhost:1234/v1#fragment", "http://localhost:1234/v1/chat/completions")]
     public async Task TranslateAsync_BaseUrl_UsesExpectedChatCompletions(string baseUrl, string expectedUri)
     {
         var handler = new FakeHandler(Replying(HttpStatusCode.OK, ChatCompletionReply("hola")));
