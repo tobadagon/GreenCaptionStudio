@@ -10,10 +10,12 @@ using CaptionStudio.App.Services.Abstractions;
 namespace CaptionStudio.App.Services.Translation;
 
 /// <summary>
-/// Translation provider for any OpenAI-compatible chat completions API
-/// (OpenAI, Ollama, LM Studio and others). Posts chat completion requests
-/// and never logs anything. Requests send "reasoning_effort":"none" to
-/// disable model thinking. A 400 or 422 response to a request carrying that
+/// Translation provider for OpenAI-compatible chat completions APIs and
+/// Ollama's native chat API (OpenAI, Ollama, LM Studio and others). Loopback
+/// addresses and addresses on port 11434 are probed at /api/version before the
+/// first translation. OpenAI-compatible requests send
+/// "reasoning_effort":"none" to disable model thinking; Ollama requests send
+/// "think":false. A 400 or 422 response to a request carrying the respective
 /// field triggers one retry without it; a successful retry makes later
 /// requests omit the field. Other statuses are not retried.
 ///
@@ -33,6 +35,10 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
     private const string TooManyRequestsError = "Too many requests. Please try again later.";
     private const string UnreadableReplyError = "The service returned an unreadable reply.";
 
+    private const int OllamaStateUnknown = 0;
+    private const int OllamaStateDetected = 1;
+    private const int OllamaStateNotDetected = 2;
+
     private static readonly TimeSpan PreloadTimeout = TimeSpan.FromSeconds(120);
 
     private static readonly Regex ThinkBlockPattern = new(
@@ -50,6 +56,10 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
     private readonly HttpClient http;
     private readonly ChatProviderOptions options;
     private volatile bool omitReasoningEffort;
+    private volatile bool omitThink;
+    private volatile int ollamaState;
+
+    private bool CanUseServerRoot => options.BaseUrl.IsLoopback || options.BaseUrl.Port == 11434;
 
     /// <summary>
     /// Creates the provider. The HttpClient is supplied by the caller and
@@ -80,6 +90,45 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
 
         try
         {
+            var useOllama = false;
+            if (CanUseServerRoot)
+            {
+                if (ollamaState == OllamaStateUnknown)
+                {
+                    useOllama = await DetectOllamaAsync(linkedCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    useOllama = ollamaState == OllamaStateDetected;
+                }
+            }
+
+            if (useOllama)
+            {
+                var includeThink = !omitThink;
+                using (var message = BuildOllamaRequest(request, symbolDelimited, includeThink))
+                using (var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false))
+                {
+                    if (!includeThink ||
+                        (response.StatusCode != HttpStatusCode.BadRequest &&
+                         response.StatusCode != HttpStatusCode.UnprocessableEntity))
+                    {
+                        return await ReadResponseAsync(response, linkedCts.Token, symbolDelimited, true).ConfigureAwait(false);
+                    }
+                }
+
+                using (var message = BuildOllamaRequest(request, symbolDelimited, false))
+                using (var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false))
+                {
+                    if (response.IsSuccessStatusCode)
+                    {
+                        omitThink = true;
+                    }
+
+                    return await ReadResponseAsync(response, linkedCts.Token, symbolDelimited, true).ConfigureAwait(false);
+                }
+            }
+
             var includeReasoningEffort = !omitReasoningEffort;
             using (var message = BuildRequest(request, symbolDelimited, includeReasoningEffort))
             using (var response = await http.SendAsync(message, linkedCts.Token).ConfigureAwait(false))
@@ -125,7 +174,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
     {
         // Preload only loopback addresses or the conventional Ollama port;
         // other remote servers are left untouched.
-        if (!options.BaseUrl.IsLoopback && options.BaseUrl.Port != 11434)
+        if (!CanUseServerRoot)
         {
             return;
         }
@@ -156,10 +205,48 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
         }
     }
 
+    private async Task<bool> DetectOllamaAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var message = new HttpRequestMessage(
+            HttpMethod.Get,
+            new Uri(options.BaseUrl, "/api/version"));
+        AddAuthorization(message);
+
+        using var response = await http.SendAsync(message, cancellationToken).ConfigureAwait(false);
+        var isOllama = false;
+        if (response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            isOllama = IsOllamaVersion(body);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        ollamaState = isOllama ? OllamaStateDetected : OllamaStateNotDetected;
+        return isOllama;
+    }
+
+    private static bool IsOllamaVersion(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty("version", out var version) &&
+                   version.ValueKind == JsonValueKind.String &&
+                   !string.IsNullOrEmpty(version.GetString());
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private static async Task<TranslationResult> ReadResponseAsync(
         HttpResponseMessage response,
         CancellationToken cancellationToken,
-        bool symbolDelimited)
+        bool symbolDelimited,
+        bool ollama = false)
     {
         if (!response.IsSuccessStatusCode)
         {
@@ -167,13 +254,55 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
         }
 
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return ParseReply(body, symbolDelimited);
+        return ParseReply(body, symbolDelimited, ollama);
     }
 
     private HttpRequestMessage BuildRequest(
         TranslationRequest request,
         bool symbolDelimited,
         bool includeReasoningEffort)
+    {
+        var payload = new ChatRequest(
+            options.Model,
+            options.Temperature,
+            false,
+            includeReasoningEffort ? "none" : null,
+            BuildMessages(request, symbolDelimited));
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+
+        var message = new HttpRequestMessage(HttpMethod.Post, BuildRequestUri())
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+        AddAuthorization(message);
+        return message;
+    }
+
+    private HttpRequestMessage BuildOllamaRequest(
+        TranslationRequest request,
+        bool symbolDelimited,
+        bool includeThink)
+    {
+        var payload = new OllamaChatRequest(
+            options.Model,
+            false,
+            includeThink ? (bool?)false : null,
+            "10m",
+            new OllamaOptions(options.Temperature),
+            BuildMessages(request, symbolDelimited));
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+
+        var message = new HttpRequestMessage(HttpMethod.Post, new Uri(options.BaseUrl, "/api/chat"))
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+        AddAuthorization(message);
+        return message;
+    }
+
+    private List<ChatMessage> BuildMessages(TranslationRequest request, bool symbolDelimited)
     {
         var systemPrompt = options.PromptTemplate
             .Replace("{source}", request.SourceLanguage)
@@ -189,22 +318,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
         }
 
         messages.Add(new ChatMessage("user", Wrap(request.Text)));
-
-        var payload = new ChatRequest(
-            options.Model,
-            options.Temperature,
-            false,
-            includeReasoningEffort ? "none" : null,
-            messages);
-        var json = JsonSerializer.Serialize(payload, JsonOptions);
-
-        var message = new HttpRequestMessage(HttpMethod.Post, BuildRequestUri())
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json"),
-        };
-
-        AddAuthorization(message);
-        return message;
+        return messages;
     }
 
     private HttpRequestMessage BuildPreloadRequest()
@@ -252,7 +366,7 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
         _ => $"The service returned status {(int)status}.",
     };
 
-    private static TranslationResult ParseReply(string body, bool symbolDelimited)
+    private static TranslationResult ParseReply(string body, bool symbolDelimited, bool ollama = false)
     {
         JsonDocument document;
         try
@@ -268,10 +382,12 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
         {
             try
             {
-                var content = document.RootElement
-                    .GetProperty("choices")[0]
-                    .GetProperty("message")
-                    .GetProperty("content");
+                var content = ollama
+                    ? document.RootElement.GetProperty("message").GetProperty("content")
+                    : document.RootElement
+                        .GetProperty("choices")[0]
+                        .GetProperty("message")
+                        .GetProperty("content");
 
                 if (content.ValueKind != JsonValueKind.String)
                 {
@@ -338,4 +454,15 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
         [property: JsonPropertyName("reasoning_effort"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         string? ReasoningEffort,
         IReadOnlyList<ChatMessage> Messages);
+
+    private sealed record OllamaChatRequest(
+        string Model,
+        bool Stream,
+        [property: JsonPropertyName("think"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        bool? Think,
+        [property: JsonPropertyName("keep_alive")] string KeepAlive,
+        OllamaOptions Options,
+        IReadOnlyList<ChatMessage> Messages);
+
+    private sealed record OllamaOptions(double Temperature);
 }

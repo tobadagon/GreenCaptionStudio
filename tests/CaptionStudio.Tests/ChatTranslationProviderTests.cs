@@ -40,11 +40,12 @@ public class ChatTranslationProviderTests
         var result = await provider.TranslateAsync(new TranslationRequest("Thank you", "English", "Spanish", context));
 
         Assert.True(result.IsSuccess);
-        var request = Assert.Single(handler.Requests);
-        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal(2, handler.Requests.Count);
+        var request = handler.Requests.Single(r => r.Method == HttpMethod.Post);
         Assert.Equal("http://localhost:1234/v1/chat/completions", request.RequestUri!.ToString());
 
-        var body = Assert.Single(handler.RequestBodies);
+        Assert.Equal(2, handler.RequestBodies.Count);
+        var body = handler.RequestBodies[1];
         Assert.Equal(
             """
             {"model":"test-model","temperature":0.2,"stream":false,"reasoning_effort":"none","messages":[{"role":"system","content":"Translate English to Spanish."},{"role":"user","content":"Hello"},{"role":"assistant","content":"Hola"},{"role":"user","content":"Goodbye"},{"role":"assistant","content":"Hasta luego"},{"role":"user","content":"Thank you"}]}
@@ -59,13 +60,13 @@ public class ChatTranslationProviderTests
         HttpStatusCode status)
     {
         var attempt = 0;
-        var handler = new FakeHandler((_, _) =>
+        var handler = new FakeHandler(NotOllamaForVersion((_, _) =>
         {
             attempt++;
             return Task.FromResult(attempt == 1
                 ? JsonReply(status, "{\"error\":\"unsupported\"}")
                 : JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola")));
-        });
+        }));
         using var http = new HttpClient(handler);
         var provider = new ChatTranslationProvider(http, Options());
 
@@ -75,16 +76,17 @@ public class ChatTranslationProviderTests
         Assert.True(first.IsSuccess);
         Assert.Equal("hola", first.Text);
         Assert.True(second.IsSuccess);
-        Assert.Equal(3, handler.Requests.Count);
-        using (var document = JsonDocument.Parse(handler.RequestBodies[0]))
+        Assert.Equal(4, handler.Requests.Count);
+        var translationBodies = handler.RequestBodies.Skip(1).ToArray();
+        using (var document = JsonDocument.Parse(translationBodies[0]))
         {
             Assert.Equal("none", document.RootElement.GetProperty("reasoning_effort").GetString());
         }
-        using (var document = JsonDocument.Parse(handler.RequestBodies[1]))
+        using (var document = JsonDocument.Parse(translationBodies[1]))
         {
             Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
         }
-        using (var document = JsonDocument.Parse(handler.RequestBodies[2]))
+        using (var document = JsonDocument.Parse(translationBodies[2]))
         {
             Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
         }
@@ -94,7 +96,7 @@ public class ChatTranslationProviderTests
     public async Task TranslateAsync_FailedReasoningEffortRetry_ReportsErrorAndKeepsField()
     {
         var attempt = 0;
-        var handler = new FakeHandler((_, _) =>
+        var handler = new FakeHandler(NotOllamaForVersion((_, _) =>
         {
             attempt++;
             return Task.FromResult(attempt switch
@@ -103,7 +105,7 @@ public class ChatTranslationProviderTests
                 2 => JsonReply(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}"),
                 _ => JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola")),
             });
-        });
+        }));
         using var http = new HttpClient(handler);
         var provider = new ChatTranslationProvider(http, Options());
 
@@ -111,17 +113,17 @@ public class ChatTranslationProviderTests
 
         Assert.False(first.IsSuccess);
         Assert.Equal("The service returned status 500.", first.Error);
-        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(3, handler.Requests.Count);
 
         var second = await provider.TranslateAsync(Request("Next caption"));
 
         Assert.True(second.IsSuccess);
-        Assert.Equal(3, handler.Requests.Count);
-        using (var document = JsonDocument.Parse(handler.RequestBodies[1]))
+        Assert.Equal(4, handler.Requests.Count);
+        using (var document = JsonDocument.Parse(handler.RequestBodies[2]))
         {
             Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
         }
-        using (var document = JsonDocument.Parse(handler.RequestBodies[2]))
+        using (var document = JsonDocument.Parse(handler.RequestBodies[3]))
         {
             Assert.Equal("none", document.RootElement.GetProperty("reasoning_effort").GetString());
         }
@@ -142,7 +144,7 @@ public class ChatTranslationProviderTests
         var result = await provider.TranslateAsync(new TranslationRequest("Thank you", "English", "Spanish", context));
 
         Assert.True(result.IsSuccess);
-        using var document = JsonDocument.Parse(Assert.Single(handler.RequestBodies));
+        using var document = JsonDocument.Parse(handler.RequestBodies[^1]);
         var messages = document.RootElement.GetProperty("messages");
         var system = messages[0].GetProperty("content").GetString()!;
         Assert.Contains("English", system);
@@ -176,7 +178,10 @@ public class ChatTranslationProviderTests
 
         await provider.TranslateAsync(Request());
 
-        var request = Assert.Single(handler.Requests);
+        var baseUri = new Uri(baseUrl);
+        var expectedRequests = baseUri.IsLoopback || baseUri.Port == 11434 ? 2 : 1;
+        Assert.Equal(expectedRequests, handler.Requests.Count);
+        var request = handler.Requests.Single(r => r.Method == HttpMethod.Post);
         Assert.Equal(expectedUri, request.RequestUri!.ToString());
     }
 
@@ -192,8 +197,8 @@ public class ChatTranslationProviderTests
 
         await provider.TranslateAsync(Request());
 
-        var request = Assert.Single(handler.Requests);
-        Assert.False(request.Headers.Contains("Authorization"));
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.All(handler.Requests, r => Assert.False(r.Headers.Contains("Authorization")));
         Assert.False(http.DefaultRequestHeaders.Contains("Authorization"));
     }
 
@@ -206,10 +211,232 @@ public class ChatTranslationProviderTests
 
         await provider.TranslateAsync(Request());
 
-        var request = Assert.Single(handler.Requests);
-        Assert.True(request.Headers.TryGetValues("Authorization", out var values));
-        Assert.Equal(new[] { "Bearer secret-key" }, values);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.All(handler.Requests, request =>
+        {
+            Assert.True(request.Headers.TryGetValues("Authorization", out var values));
+            Assert.Equal(new[] { "Bearer secret-key" }, values);
+        });
         Assert.False(http.DefaultRequestHeaders.Contains("Authorization"));
+    }
+
+    [Fact]
+    public async Task TranslateAsync_Ollama_SendsExactJsonToNativeChat()
+    {
+        var handler = new FakeHandler((request, _) => Task.FromResult(IsVersionRequest(request)
+            ? JsonReply(HttpStatusCode.OK, "{\"version\":\"0.13.0\"}")
+            : JsonReply(HttpStatusCode.OK, OllamaReply("  <think>reasoning</think>hola  "))));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(
+            baseUrl: "http://localhost:11434/v1",
+            apiKey: "secret-key",
+            promptTemplate: "Translate {source} to {target}."));
+        var context = new[] { new TranslationContextItem("Hi", "Hola") };
+
+        var result = await provider.TranslateAsync(new TranslationRequest(
+            "Hello", "English", "Spanish", context));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("hola", result.Text);
+        Assert.Equal(2, handler.Requests.Count);
+        var versionRequest = handler.Requests[0];
+        Assert.Equal(HttpMethod.Get, versionRequest.Method);
+        Assert.Equal("http://localhost:11434/api/version", versionRequest.RequestUri!.ToString());
+        var request = handler.Requests.Single(r => r.Method == HttpMethod.Post);
+        Assert.Equal("http://localhost:11434/api/chat", request.RequestUri!.ToString());
+        Assert.Equal(2, handler.RequestBodies.Count);
+        Assert.Equal(string.Empty, handler.RequestBodies[0]);
+        Assert.Equal(
+            """
+            {"model":"test-model","stream":false,"think":false,"keep_alive":"10m","options":{"temperature":0.2},"messages":[{"role":"system","content":"Translate English to Spanish."},{"role":"user","content":"Hi"},{"role":"assistant","content":"Hola"},{"role":"user","content":"Hello"}]}
+            """,
+            handler.RequestBodies[1]);
+        Assert.All(handler.Requests, r => Assert.Equal(
+            new[] { "Bearer secret-key" }, r.Headers.GetValues("Authorization")));
+    }
+
+    [Fact]
+    public async Task TranslateAsync_OllamaVersionCheck_HappensOnceForSeveralTranslations()
+    {
+        var handler = new FakeHandler((request, _) => Task.FromResult(IsVersionRequest(request)
+            ? JsonReply(HttpStatusCode.OK, "{\"version\":\"1.0.0\"}")
+            : JsonReply(HttpStatusCode.OK, OllamaReply("hola"))));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(baseUrl: "http://localhost:11434/v1"));
+
+        for (var i = 0; i < 3; i++)
+        {
+            var result = await provider.TranslateAsync(Request("Caption " + i));
+            Assert.True(result.IsSuccess);
+        }
+
+        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal(1, handler.Requests.Count(IsVersionRequest));
+        Assert.Equal(3, handler.Requests.Count(r => r.Method == HttpMethod.Post));
+        Assert.All(handler.Requests.Where(r => r.Method == HttpMethod.Post), r =>
+            Assert.Equal("http://localhost:11434/api/chat", r.RequestUri!.ToString()));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "{\"error\":\"not found\"}")]
+    [InlineData(HttpStatusCode.NotFound, "{}")]
+    [InlineData(HttpStatusCode.OK, "not json")]
+    public async Task TranslateAsync_InvalidVersionAnswer_UsesChatCompletions(
+        HttpStatusCode status,
+        string body)
+    {
+        var handler = new FakeHandler((request, _) => Task.FromResult(IsVersionRequest(request)
+            ? JsonReply(status, body)
+            : JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola"))));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(2, handler.Requests.Count);
+        var request = handler.Requests.Single(r => r.Method == HttpMethod.Post);
+        Assert.Equal("http://localhost:1234/v1/chat/completions", request.RequestUri!.ToString());
+        using var document = JsonDocument.Parse(handler.RequestBodies[1]);
+        Assert.Equal("none", document.RootElement.GetProperty("reasoning_effort").GetString());
+    }
+
+    [Fact]
+    public async Task TranslateAsync_RemoteAddress_DoesNotProbeVersion()
+    {
+        var handler = new FakeHandler((_, _) =>
+            Task.FromResult(JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola"))));
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(baseUrl: "https://example.com:1234/v1"));
+
+        var result = await provider.TranslateAsync(Request());
+
+        Assert.True(result.IsSuccess);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("https://example.com:1234/v1/chat/completions", request.RequestUri!.ToString());
+    }
+
+    [Fact]
+    public async Task TranslateAsync_ConnectionFailureDuringVersionCheck_ChecksAgainNextTime()
+    {
+        var versionChecks = 0;
+        var handler = new FakeHandler((request, _) =>
+        {
+            if (!IsVersionRequest(request))
+            {
+                return Task.FromResult(JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola")));
+            }
+
+            versionChecks++;
+            if (versionChecks == 1)
+            {
+                throw new HttpRequestException("connect failed");
+            }
+
+            return Task.FromResult(JsonReply(HttpStatusCode.OK, "{\"error\":\"not found\"}"));
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+
+        var first = await provider.TranslateAsync(Request());
+        var second = await provider.TranslateAsync(Request("Next caption"));
+
+        Assert.False(first.IsSuccess);
+        Assert.Equal(CannotConnectError, first.Error);
+        Assert.True(second.IsSuccess);
+        Assert.Equal(2, versionChecks);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task TranslateAsync_OllamaThinkRejected_RetriesWithoutThinkAndRemembers(
+        HttpStatusCode status)
+    {
+        var translationAttempt = 0;
+        var handler = new FakeHandler((request, _) =>
+        {
+            if (IsVersionRequest(request))
+            {
+                return Task.FromResult(JsonReply(HttpStatusCode.OK, "{\"version\":\"1.0.0\"}"));
+            }
+
+            translationAttempt++;
+            return Task.FromResult(translationAttempt == 1
+                ? JsonReply(status, "{\"error\":\"unsupported\"}")
+                : JsonReply(HttpStatusCode.OK, OllamaReply("hola")));
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(baseUrl: "http://localhost:11434/v1"));
+
+        var first = await provider.TranslateAsync(Request());
+        var second = await provider.TranslateAsync(Request("Next caption"));
+
+        Assert.True(first.IsSuccess);
+        Assert.True(second.IsSuccess);
+        Assert.Equal(4, handler.Requests.Count);
+        var bodies = handler.RequestBodies.Skip(1).ToArray();
+        using (var document = JsonDocument.Parse(bodies[0]))
+        {
+            Assert.False(document.RootElement.GetProperty("think").GetBoolean());
+        }
+        using (var document = JsonDocument.Parse(bodies[1]))
+        {
+            Assert.False(document.RootElement.TryGetProperty("think", out _));
+        }
+        using (var document = JsonDocument.Parse(bodies[2]))
+        {
+            Assert.False(document.RootElement.TryGetProperty("think", out _));
+        }
+    }
+
+    [Fact]
+    public async Task TranslateAsync_CallerCancelsDuringVersionCheck_Throws()
+    {
+        var handler = new FakeHandler(WaitingForCancellation());
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options());
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(50);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => provider.TranslateAsync(Request(), cts.Token));
+
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task TranslateAsync_TimeoutDuringVersionCheck_FailsAndChecksAgain()
+    {
+        var versionChecks = 0;
+        var handler = new FakeHandler(async (request, cancellationToken) =>
+        {
+            if (!IsVersionRequest(request))
+            {
+                return JsonReply(HttpStatusCode.OK, ChatCompletionReply("hola"));
+            }
+
+            versionChecks++;
+            if (versionChecks == 1)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return JsonReply(HttpStatusCode.OK, "{\"error\":\"not found\"}");
+        });
+        using var http = new HttpClient(handler);
+        var provider = new ChatTranslationProvider(http, Options(timeout: TimeSpan.FromMilliseconds(50)));
+
+        var first = await provider.TranslateAsync(Request());
+        var second = await provider.TranslateAsync(Request("Next caption"));
+
+        Assert.False(first.IsSuccess);
+        Assert.Equal(TimedOutError, first.Error);
+        Assert.True(second.IsSuccess);
+        Assert.Equal(2, versionChecks);
+        Assert.Equal(3, handler.Requests.Count);
     }
 
     // --------------------------------------------------------------- preload
@@ -443,7 +670,7 @@ public class ChatTranslationProviderTests
         Assert.False(result.IsSuccess);
         Assert.Null(result.Text);
         Assert.Equal(expected, result.Error);
-        Assert.Single(handler.Requests);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Fact]
@@ -490,7 +717,8 @@ public class ChatTranslationProviderTests
     {
         const string apiKey = "super-secret-key";
         const string caption = "secret caption text";
-        var handler = new FakeHandler((_, _) => throw new HttpRequestException("connect failed for super-secret-key"));
+        var handler = new FakeHandler(NotOllamaForVersion(
+            (_, _) => throw new HttpRequestException("connect failed for super-secret-key")));
         using var http = new HttpClient(handler);
         var provider = new ChatTranslationProvider(http, Options(apiKey: apiKey));
 
@@ -508,7 +736,7 @@ public class ChatTranslationProviderTests
     [Fact]
     public async Task TranslateAsync_CallerCancels_ThrowsOperationCanceledException()
     {
-        var handler = new FakeHandler(WaitingForCancellation());
+        var handler = new FakeHandler(NotOllamaForVersion(WaitingForCancellation()));
         using var http = new HttpClient(handler);
         var provider = new ChatTranslationProvider(http, Options());
         using var cts = new CancellationTokenSource();
@@ -524,7 +752,7 @@ public class ChatTranslationProviderTests
         using var cts = new CancellationTokenSource();
         var attempt = 0;
         var wait = WaitingForCancellation();
-        var handler = new FakeHandler((request, cancellationToken) =>
+        var handler = new FakeHandler(NotOllamaForVersion((request, cancellationToken) =>
         {
             attempt++;
             if (attempt == 1)
@@ -534,20 +762,20 @@ public class ChatTranslationProviderTests
 
             cts.Cancel();
             return wait(request, cancellationToken);
-        });
+        }));
         using var http = new HttpClient(handler);
         var provider = new ChatTranslationProvider(http, Options());
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => provider.TranslateAsync(Request(), cts.Token));
 
-        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(3, handler.Requests.Count);
     }
 
     [Fact]
     public async Task TranslateAsync_Timeout_FailsWithTimeoutSentence()
     {
-        var handler = new FakeHandler(WaitingForCancellation());
+        var handler = new FakeHandler(NotOllamaForVersion(WaitingForCancellation()));
         using var http = new HttpClient(handler);
         var provider = new ChatTranslationProvider(http, Options(timeout: TimeSpan.FromMilliseconds(50)));
 
@@ -556,7 +784,7 @@ public class ChatTranslationProviderTests
         Assert.False(result.IsSuccess);
         Assert.Null(result.Text);
         Assert.Equal(TimedOutError, result.Error);
-        Assert.Single(handler.Requests);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     // --------------------------------------------------------------- options
@@ -654,10 +882,22 @@ public class ChatTranslationProviderTests
     private static string ChatCompletionReply(string content) =>
         JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });
 
+    private static string OllamaReply(string content) =>
+        JsonSerializer.Serialize(new { message = new { content } });
+
     private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Replying(
         HttpStatusCode status,
         string body) =>
-        (_, _) => Task.FromResult(JsonReply(status, body));
+        NotOllamaForVersion((_, _) => Task.FromResult(JsonReply(status, body)));
+
+    private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> NotOllamaForVersion(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) =>
+        (request, cancellationToken) => IsVersionRequest(request)
+            ? Task.FromResult(JsonReply(HttpStatusCode.OK, "{\"error\":\"not found\"}"))
+            : respond(request, cancellationToken);
+
+    private static bool IsVersionRequest(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/version";
 
     private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> WaitingForCancellation() =>
         async (_, cancellationToken) =>
