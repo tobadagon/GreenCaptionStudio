@@ -100,12 +100,58 @@ public class PreviewTranslatorTests
         await using var translator = NewTranslator(provider, time);
 
         translator.Update(1, "one");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(provider.Requests);
+
         translator.Update(1, " \t ");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(provider.Requests);
+
         translator.Update(1, "one two");
         await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
 
         Assert.Equal("one two", provider.Requests[0].Request.Text);
         provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("uno dos"));
+    }
+
+    [Theory]
+    [InlineData("你好吗")]
+    [InlineData("こんにちは")]
+    public async Task Update_NoSpaceScriptWithTwoWords_SendsPreview(string text)
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time);
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, text);
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+
+        Assert.Equal(text, provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task Update_OneChineseCharacter_IsNotSent()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time);
+
+        translator.Update(1, "你");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(provider.Requests);
+
+        translator.Update(1, "你好吗");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+
+        Assert.Equal("你好吗", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
     }
 
     [Fact]

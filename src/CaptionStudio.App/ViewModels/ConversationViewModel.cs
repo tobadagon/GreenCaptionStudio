@@ -5,6 +5,7 @@ using System.Windows.Input;
 using CaptionStudio.App.Commands;
 using CaptionStudio.App.Models;
 using CaptionStudio.App.Services.Abstractions;
+using CaptionStudio.App.Services.Translation;
 
 namespace CaptionStudio.App.ViewModels;
 
@@ -361,12 +362,9 @@ public sealed class ConversationViewModel : ViewModelBase
     private bool CanJoin(ConversationEntryViewModel entry, SpokenLanguage language, DateTime atUtc) =>
         entry.HasSentences
         && entry.Language == language
-        && CountWords(entry.Original) < 100
+        && WordCounter.Count(entry.Original) < 100
         && _lastCompletedAtUtc is { } previousCompletedAtUtc
         && atUtc - previousCompletedAtUtc < ParagraphPause;
-
-    private static int CountWords(string text) =>
-        text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 
     /// <summary>Sets the sentence being spoken; a null text becomes "".</summary>
     public void SetPending(SpokenLanguage? language, string? text)

@@ -878,6 +878,37 @@ public class ConversationViewModelTests
     }
 
     [Fact]
+    public void AddSentence_ChineseParagraphAtOneHundredWords_StartsANewBlock()
+    {
+        var time = new FakeTimeProvider(CompletedAtUtc);
+        var vm = new ConversationViewModel(new FakeClipboard(), time);
+        string original = new string('你', 200);
+        var first = vm.AddSentence(SpokenLanguage.English, original, CompletedAtUtc);
+
+        var second = vm.AddSentence(
+            SpokenLanguage.English, "next", CompletedAtUtc.AddSeconds(0.1));
+
+        Assert.NotSame(first.Entry, second.Entry);
+        Assert.Equal(2, vm.Entries.Count);
+    }
+
+    [Fact]
+    public void AddSentence_ChineseParagraphBelowOneHundredWords_StaysJoined()
+    {
+        var time = new FakeTimeProvider(CompletedAtUtc);
+        var vm = new ConversationViewModel(new FakeClipboard(), time);
+        string original = new string('你', 198);
+        var first = vm.AddSentence(SpokenLanguage.English, original, CompletedAtUtc);
+
+        var second = vm.AddSentence(
+            SpokenLanguage.English, "next", CompletedAtUtc.AddSeconds(0.1));
+
+        Assert.Same(first.Entry, second.Entry);
+        Assert.Single(vm.Entries);
+        Assert.Equal(1, second.Sentence);
+    }
+
+    [Fact]
     public void Clear_ForgetsThePendingStartAndPreviousSentence()
     {
         var time = new FakeTimeProvider(CompletedAtUtc);

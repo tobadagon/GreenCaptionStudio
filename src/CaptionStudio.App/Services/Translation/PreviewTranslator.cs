@@ -109,7 +109,7 @@ public sealed class PreviewTranslator : IAsyncDisposable
 
             _lastUpdate = update;
             _latest = update;
-            _waiting = HasTwoWords(update.Text) ? update : null;
+            _waiting = WordCounter.Count(update.Text) >= 2 ? update : null;
             SignalLocked();
         }
     }
@@ -155,9 +155,6 @@ public sealed class PreviewTranslator : IAsyncDisposable
 
     private static TaskCompletionSource NewChange() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private static bool HasTwoWords(string text) =>
-        text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length >= 2;
 
     /// <summary>Clears state and cancels the active request while holding _sync.</summary>
     private void StopLocked()
