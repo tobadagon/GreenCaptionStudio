@@ -324,14 +324,23 @@ public sealed class ChatTranslationProvider : ITranslationProvider, IPreloadable
     private HttpRequestMessage BuildPreloadRequest()
     {
         // The generate endpoint is at the server root, not below the
-        // OpenAI-compatible /v1 path used for translations.
+        // OpenAI-compatible /v1 path used for translations. The fixed "Hi"
+        // prompt and one-token limit make the preload wait for actual generation
+        // without sending caption or translation prompt text.
         var message = new HttpRequestMessage(
             HttpMethod.Post,
             new Uri(options.BaseUrl, "/api/generate"))
         {
             Content = new StringContent(
                 JsonSerializer.Serialize(
-                    new { model = options.Model, keep_alive = "10m" },
+                    new
+                    {
+                        model = options.Model,
+                        prompt = "Hi",
+                        stream = false,
+                        keep_alive = "10m",
+                        options = new { num_predict = 1 },
+                    },
                     JsonOptions),
                 Encoding.UTF8,
                 "application/json"),

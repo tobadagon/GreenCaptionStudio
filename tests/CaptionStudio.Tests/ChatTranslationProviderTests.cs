@@ -442,7 +442,7 @@ public class ChatTranslationProviderTests
     // --------------------------------------------------------------- preload
 
     [Fact]
-    public async Task PreloadAsync_LocalAddress_SendsOnlyModelAndKeepAliveWithKey()
+    public async Task PreloadAsync_LocalAddress_GeneratesOneTokenWithKey()
     {
         var handler = new FakeHandler(Replying(HttpStatusCode.OK, "{}"));
         using var http = new HttpClient(handler);
@@ -456,7 +456,7 @@ public class ChatTranslationProviderTests
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal("http://localhost:1234/api/generate", request.RequestUri!.ToString());
         Assert.Equal(
-            """{"model":"test-model","keep_alive":"10m"}""",
+            """{"model":"test-model","prompt":"Hi","stream":false,"keep_alive":"10m","options":{"num_predict":1}}""",
             Assert.Single(handler.RequestBodies));
         Assert.Equal(new[] { "Bearer secret-key" }, request.Headers.GetValues("Authorization"));
     }
