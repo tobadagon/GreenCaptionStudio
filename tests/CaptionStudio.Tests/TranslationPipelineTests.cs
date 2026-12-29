@@ -633,6 +633,143 @@ public class TranslationPipelineTests
         }
     }
 
+    [Fact]
+    public async Task FirstPreload_IsIncompleteWhileGated_AndCompletesAfterIt()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task firstPreload = pipeline.FirstPreload;
+            Assert.False(firstPreload.IsCompleted);
+
+            provider.CompletePreload(0);
+            await firstPreload.WaitAsync(WaitTimeout);
+            Assert.True(firstPreload.IsCompleted);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task FirstPreload_CompletesAfterAFailingPreloadWithoutFaulting()
+    {
+        var provider = new FakePreloadableProvider
+        {
+            PreloadException = new InvalidOperationException("preload failed"),
+        };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task firstPreload = pipeline.FirstPreload;
+            await firstPreload.WaitAsync(WaitTimeout);
+
+            Assert.True(firstPreload.IsCompleted);
+            Assert.False(firstPreload.IsFaulted);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task FirstPreload_CompletesWhenStopCancelsAGatedPreload()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task firstPreload = pipeline.FirstPreload;
+            Assert.False(firstPreload.IsCompleted);
+
+            await pipeline.StopAsync().WaitAsync(WaitTimeout);
+            await firstPreload.WaitAsync(WaitTimeout);
+            Assert.True(firstPreload.IsCompleted);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task FirstPreload_CompletesOnStopEvenWhenProviderIgnoresCancellation()
+    {
+        var provider = new FakePreloadableProvider
+        {
+            GatePreloads = true,
+            IgnorePreloadCancellation = true,
+        };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task firstPreload = pipeline.FirstPreload;
+            Task stop = pipeline.StopAsync();
+
+            await firstPreload.WaitAsync(WaitTimeout);
+            Assert.False(firstPreload.IsFaulted);
+            Assert.False(stop.IsCompleted);
+        }
+        finally
+        {
+            provider.CompletePreload(0);
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task FirstPreload_IsCompletedBeforeStart_AndWithoutPreloadSupport()
+    {
+        var pipeline = new TranslationPipeline(new FakeProvider(), Options);
+        Assert.True(pipeline.FirstPreload.IsCompleted);
+
+        pipeline.Start();
+        try
+        {
+            Assert.True(pipeline.FirstPreload.IsCompleted);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task FirstPreload_IsANewIncompleteTaskAfterRestart()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task firstRun = pipeline.FirstPreload;
+            await pipeline.StopAsync().WaitAsync(WaitTimeout);
+            Assert.True(firstRun.IsCompleted);
+
+            pipeline.Start();
+            await provider.WaitForPreloadCount(2).WaitAsync(WaitTimeout);
+            Task secondRun = pipeline.FirstPreload;
+            Assert.NotSame(firstRun, secondRun);
+            Assert.False(secondRun.IsCompleted);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
     // ---- helpers ----
 
     /// <summary>

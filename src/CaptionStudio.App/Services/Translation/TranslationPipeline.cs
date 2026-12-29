@@ -66,6 +66,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
     private CancellationTokenSource? _cancellation;
     private Task? _worker;
     private Task? _preloadWorker;
+    private Task _firstPreload = Task.CompletedTask;
 
     // The in-progress stop. A StopAsync/DisposeAsync call that arrives while
     // a stop is running awaits this same task; it is cleared once the stop
@@ -82,6 +83,22 @@ public sealed class TranslationPipeline : IAsyncDisposable
     /// subscriber is caught and does not end the worker.
     /// </summary>
     public event EventHandler<TranslatedSegment>? SegmentTranslated;
+
+    /// <summary>
+    /// Completes when the current run's first preload attempt ends, whether it
+    /// succeeds, fails, or is cancelled. It is completed before <see cref="Start"/>
+    /// and when the provider cannot preload.
+    /// </summary>
+    public Task FirstPreload
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _firstPreload;
+            }
+        }
+    }
 
     /// <summary>
     /// Creates the pipeline. Nothing starts until <see cref="Start"/> is
@@ -128,6 +145,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
             TaskCompletionSource? firstPreload = _preloadableProvider is null
                 ? null
                 : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _firstPreload = firstPreload?.Task ?? Task.CompletedTask;
             _cancellation = cancellation;
             _queue = queue;
             _state = PipelineState.Running;
@@ -351,6 +369,12 @@ public sealed class TranslationPipeline : IAsyncDisposable
         CancellationToken cancellationToken,
         TaskCompletionSource firstPreload)
     {
+        // A provider may ignore cancellation. Release the public gate as soon
+        // as this run is cancelled, without changing StopAsync's wait for the
+        // provider itself.
+        using CancellationTokenRegistration registration = cancellationToken.Register(
+            () => firstPreload.TrySetResult());
+
         try
         {
             while (true)

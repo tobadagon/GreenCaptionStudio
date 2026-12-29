@@ -634,6 +634,128 @@ public class PreviewTranslatorTests
     }
 
     [Fact]
+    public async Task WaitFor_BlocksRequestsUntilReady_ThenSendsOnlyNewest()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 4,
+            idleDelay: TimeSpan.FromSeconds(2));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        translator.WaitFor(ready.Task);
+
+        translator.Update(1, "first text");
+        translator.Update(1, "second text");
+        translator.Update(1, "third text");
+        translator.Update(1, "fourth text");
+        time.Advance(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(provider.Requests);
+
+        ready.SetResult();
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("fourth text", Assert.Single(provider.Requests).Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task WaitFor_FaultedTaskAlsoReleasesRequests()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        translator.WaitFor(ready.Task);
+        translator.Update(1, "hello world");
+
+        ready.SetException(new InvalidOperationException("preload failed"));
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("hello world", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task WaitFor_CancelledTaskAlsoReleasesRequests()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        translator.WaitFor(ready.Task);
+        translator.Update(1, "hello world");
+
+        ready.SetCanceled();
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("hello world", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task WaitFor_OldTaskDoesNotReleaseANewerWait()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time);
+        var oldReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        translator.WaitFor(oldReady.Task);
+        translator.WaitFor(newReady.Task);
+        translator.Update(1, "newest text");
+
+        oldReady.SetResult();
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(provider.Requests);
+
+        newReady.SetResult();
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("newest text", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task WaitFor_ClearWhileWaitingDropsTheText()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(provider, time);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        translator.WaitFor(ready.Task);
+        translator.Update(1, "dropped text");
+        translator.Clear();
+
+        ready.SetResult();
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(provider.Requests);
+
+        translator.Update(1, "new text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("new text", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task WaitFor_DisposeDoesNotWaitForReady_AndNullThrows()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        var translator = NewTranslator(provider, time);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.Throws<ArgumentNullException>(() => translator.WaitFor(null!));
+        translator.WaitFor(ready.Task);
+        translator.Update(1, "waiting text");
+
+        await translator.DisposeAsync().AsTask().WaitAsync(WaitTimeout);
+        translator.WaitFor(Task.CompletedTask);
+        Assert.Empty(provider.Requests);
+        ready.SetResult();
+    }
+
+    [Fact]
     public void Constructor_InvalidBatchingParameters_Throw()
     {
         var provider = new FakeProvider();

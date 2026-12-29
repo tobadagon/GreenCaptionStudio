@@ -41,6 +41,7 @@ public sealed class PreviewTranslator : IAsyncDisposable
     private TextUpdate? _waiting;
     private Request? _active;
     private TaskCompletionSource _change = NewChange();
+    private Task? _ready;
     private long _epoch;
     private bool _disposed;
     private bool _hasRequestStart;
@@ -180,6 +181,33 @@ public sealed class PreviewTranslator : IAsyncDisposable
     }
 
     /// <summary>
+    /// Prevents new requests until <paramref name="ready"/> completes, however
+    /// it completes. A later call replaces the earlier wait.
+    /// </summary>
+    /// <param name="ready">The task that releases preview requests.</param>
+    public void WaitFor(Task ready)
+    {
+        ArgumentNullException.ThrowIfNull(ready);
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _ready = ready;
+            SignalLocked();
+        }
+
+        _ = ready.ContinueWith(
+            static (task, state) => ((PreviewTranslator)state!).ReadyCompleted(task),
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
     /// Clears the translator, cancels its running request, and waits for that
     /// request and the worker to end. Updates after disposal are ignored.
     /// </summary>
@@ -241,6 +269,20 @@ public sealed class PreviewTranslator : IAsyncDisposable
     {
         _change.TrySetResult();
         _change = NewChange();
+    }
+
+    private void ReadyCompleted(Task ready)
+    {
+        // Observe a failed readiness task; its completion still releases the
+        // preview gate, and its exception must not fault the worker.
+        _ = ready.Exception;
+        lock (_sync)
+        {
+            if (!_disposed && ReferenceEquals(_ready, ready))
+            {
+                SignalLocked();
+            }
+        }
     }
 
     private TimeSpan NextRequestDelayLocked()
@@ -313,7 +355,10 @@ public sealed class PreviewTranslator : IAsyncDisposable
                         TimeSpan nextDelay = NextRequestDelayLocked();
                         if (nextDelay <= TimeSpan.Zero)
                         {
-                            request = StartRequestLocked(pending);
+                            if (_ready is null || _ready.IsCompleted)
+                            {
+                                request = StartRequestLocked(pending);
+                            }
                         }
                         else
                         {

@@ -846,6 +846,46 @@ public class CaptionSessionTests
         await f.Session.StopAsync();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Preview_waits_for_the_matching_pipeline_preload(bool englishDirection)
+    {
+        await using SessionFixture f = new(
+            withPreviews: true,
+            gateEnglishPreload: englishDirection,
+            gateSpanishPreload: !englishDirection);
+        PreviewFixture gatedPreview = englishDirection ? f.EnglishPreview! : f.SpanishPreview!;
+        PreviewFixture otherPreview = englishDirection ? f.SpanishPreview! : f.EnglishPreview!;
+        FakeSource source = englishDirection ? f.EnglishSource : f.SpanishSource;
+        FakePreloadableProvider preload = englishDirection
+            ? f.EnglishPipeline.PreloadProvider!
+            : f.SpanishPipeline.PreloadProvider!;
+        SpokenLanguage language = englishDirection ? SpokenLanguage.English : SpokenLanguage.Spanish;
+        string text = englishDirection ? "Hello there friend" : "Buenos dias amigo";
+        f.Session.Mode = LanguageMode.Automatic;
+        using var pending = new Collector<PendingCaption>();
+        f.Session.PendingChanged += (_, e) => pending.Add(e);
+
+        await f.Session.StartAsync();
+        await preload.PreloadEntered.WaitAsync(WaitTimeout);
+        f.Clock.Advance(1.5);
+        source.Raise(Snapshot(language, text, f.Clock.NowUtc));
+        f.Clock.Advance(0.05);
+        await pending.WaitForCount(1, WaitTimeout);
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            gatedPreview.Provider.WaitForRequestCount(1, TimeSpan.FromMilliseconds(100)));
+        Assert.Empty(gatedPreview.Provider.Requests);
+        Assert.Empty(otherPreview.Provider.Requests);
+
+        preload.CompletePreload();
+        await gatedPreview.Provider.WaitForRequestCount(1, WaitTimeout);
+        Assert.Equal(text, gatedPreview.Provider.Requests[0].Request.Text);
+        gatedPreview.Provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+        await f.Session.StopAsync();
+    }
+
     [Fact]
     public async Task Preview_answer_for_a_finished_sentence_is_not_raised()
     {
@@ -1015,9 +1055,9 @@ public class CaptionSessionTests
         /// <summary>The source whose StartAsync throws (the Spanish one here).</summary>
         public FakeSource FailingSource => SpanishSource;
 
-        public PipelineFixture EnglishPipeline { get; } = new(SpokenLanguage.English, SpokenLanguage.Spanish);
+        public PipelineFixture EnglishPipeline { get; }
 
-        public PipelineFixture SpanishPipeline { get; } = new(SpokenLanguage.Spanish, SpokenLanguage.English);
+        public PipelineFixture SpanishPipeline { get; }
 
         public PreviewFixture? EnglishPreview { get; }
 
@@ -1042,9 +1082,17 @@ public class CaptionSessionTests
         /// a test can pass a time near <see cref="DateTime.MinValue"/> to make
         /// the picker's evidence windows underflow inside the worker.
         /// </param>
-        public SessionFixture(DateTime? clockStartUtc = null, bool withPreviews = false)
+        public SessionFixture(
+            DateTime? clockStartUtc = null,
+            bool withPreviews = false,
+            bool gateEnglishPreload = false,
+            bool gateSpanishPreload = false)
         {
             Clock = new FakeTimeProvider(clockStartUtc);
+            EnglishPipeline = new PipelineFixture(
+                SpokenLanguage.English, SpokenLanguage.Spanish, gateEnglishPreload);
+            SpanishPipeline = new PipelineFixture(
+                SpokenLanguage.Spanish, SpokenLanguage.English, gateSpanishPreload);
             if (withPreviews)
             {
                 EnglishPreview = new PreviewFixture(SpokenLanguage.English);
@@ -1100,13 +1148,50 @@ public class CaptionSessionTests
     {
         public FakeProvider Provider { get; }
 
+        public FakePreloadableProvider? PreloadProvider { get; }
+
         public TranslationPipeline Pipeline { get; }
 
-        public PipelineFixture(SpokenLanguage from, SpokenLanguage to)
+        public PipelineFixture(SpokenLanguage from, SpokenLanguage to, bool gatePreload = false)
         {
-            Provider = new FakeProvider();
-            Pipeline = new TranslationPipeline(Provider, new TranslationPipelineOptions(from.ToString(), to.ToString()));
+            TranslationPipelineOptions options = new(from.ToString(), to.ToString());
+            if (gatePreload)
+            {
+                PreloadProvider = new FakePreloadableProvider();
+                Provider = PreloadProvider.Provider;
+                Pipeline = new TranslationPipeline(PreloadProvider, options);
+            }
+            else
+            {
+                Provider = new FakeProvider();
+                Pipeline = new TranslationPipeline(Provider, options);
+            }
         }
+    }
+
+    private sealed class FakePreloadableProvider : ITranslationProvider, IPreloadableProvider
+    {
+        private readonly FakeProvider _provider = new();
+        private readonly TaskCompletionSource _entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public FakeProvider Provider => _provider;
+
+        public Task PreloadEntered => _entered.Task;
+
+        public Task<TranslationResult> TranslateAsync(
+            TranslationRequest request, CancellationToken cancellationToken = default) =>
+            _provider.TranslateAsync(request, cancellationToken);
+
+        public async Task PreloadAsync(CancellationToken cancellationToken)
+        {
+            _entered.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+        }
+
+        public void CompletePreload() => _release.TrySetResult();
     }
 
     /// <summary>

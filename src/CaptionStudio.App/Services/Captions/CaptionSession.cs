@@ -233,6 +233,8 @@ public sealed class CaptionSession : ICaptionSession
             _tracker.Start(now);
             _englishToSpanish.Start();
             _spanishToEnglish.Start();
+            _englishPreview?.WaitFor(_englishToSpanish.FirstPreload);
+            _spanishPreview?.WaitFor(_spanishToEnglish.FirstPreload);
 
             _english.SnapshotObserved += _englishSnapshot;
             _spanish.SnapshotObserved += _spanishSnapshot;
