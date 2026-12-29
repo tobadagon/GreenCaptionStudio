@@ -30,8 +30,9 @@ public sealed record PendingTranslation(SpokenLanguage Language, string Translat
 /// channel; one worker is the only code that touches the tracker and raises
 /// every event, except the final empty <see cref="PendingChanged"/> that
 /// <see cref="StopAsync"/> raises after the worker has ended. One semaphore
-/// serializes start and stop. <see cref="Mode"/> has volatile semantics and
-/// is safe to set from any thread at any time.
+/// serializes start and stop. <see cref="Mode"/> and
+/// <see cref="TranslationEnabled"/> have volatile semantics and are safe to set
+/// from any thread at any time.
 ///
 /// Lifecycle: <see cref="StartAsync"/>, then any number of
 /// <see cref="StopAsync"/>/restart cycles; <see cref="DisposeAsync"/> at the end.
@@ -89,6 +90,12 @@ public sealed class CaptionSession : ICaptionSession
 
     // Volatile-backed LanguageMode storage: C# has no volatile enums.
     private int _mode;
+
+    private volatile bool _translationEnabled = true;
+
+    // The last value applied by the session worker. The public value may change
+    // between items; the worker applies it at the next item or tick.
+    private bool _appliedTranslationEnabled = true;
 
     private bool _disposed;
 
@@ -155,6 +162,18 @@ public sealed class CaptionSession : ICaptionSession
     {
         get => (LanguageMode)Volatile.Read(ref _mode);
         set => Volatile.Write(ref _mode, (int)value);
+    }
+
+    /// <summary>
+    /// Whether new accepted sentences are sent to translation pipelines and
+    /// pending captions are sent to previews. The default is true. Safe to set
+    /// from any thread, including before <see cref="StartAsync"/>; the worker
+    /// applies a change at its next item or tick.
+    /// </summary>
+    public bool TranslationEnabled
+    {
+        get => _translationEnabled;
+        set => _translationEnabled = value;
     }
 
     /// <summary>
@@ -229,8 +248,22 @@ public sealed class CaptionSession : ICaptionSession
                 SingleWriter = false,
             });
 
+            bool translationEnabled = TranslationEnabled;
+            _appliedTranslationEnabled = translationEnabled;
+            _englishToSpanish.IsPaused = !translationEnabled;
+            _spanishToEnglish.IsPaused = !translationEnabled;
+
             DateTime now = _time.GetUtcNow().UtcDateTime;
             _tracker.Start(now);
+            if (!translationEnabled)
+            {
+                // Do not let an answer from an earlier run become current when
+                // this run starts with translation disabled.
+                _previewSentence++;
+                _englishPreview?.Clear();
+                _spanishPreview?.Clear();
+            }
+
             _englishToSpanish.Start();
             _spanishToEnglish.Start();
             _englishPreview?.WaitFor(_englishToSpanish.FirstPreload);
@@ -812,6 +845,9 @@ public sealed class CaptionSession : ICaptionSession
 
     private void ProcessItem(SessionItem item)
     {
+        // Apply before every item, including a late preview answer, so switching
+        // off invalidates that answer before it can raise PendingTranslated.
+        bool translationEnabled = ApplyTranslationSetting();
         if (item.Preview is not null)
         {
             // Preview answers are delivered only while their generation and
@@ -839,32 +875,80 @@ public sealed class CaptionSession : ICaptionSession
         }
 
         _tracker.Mode = Mode;
-        HandleUpdate(_tracker.Process(item.Language, item.Snapshot));
+        HandleUpdate(_tracker.Process(item.Language, item.Snapshot), translationEnabled);
     }
 
     private void ProcessTick()
     {
+        bool translationEnabled = ApplyTranslationSetting();
         _tracker.Mode = Mode;
-        HandleUpdate(_tracker.Tick(_time.GetUtcNow().UtcDateTime));
+        HandleUpdate(_tracker.Tick(_time.GetUtcNow().UtcDateTime), translationEnabled);
+    }
+
+    /// <summary>Applies a pending TranslationEnabled change on the worker.</summary>
+    private bool ApplyTranslationSetting()
+    {
+        bool enabled = TranslationEnabled;
+        if (enabled == _appliedTranslationEnabled)
+        {
+            return enabled;
+        }
+
+        _appliedTranslationEnabled = enabled;
+        if (!enabled)
+        {
+            _englishToSpanish.IsPaused = true;
+            _spanishToEnglish.IsPaused = true;
+            _previewSentence++;
+            _englishPreview?.Clear();
+            _spanishPreview?.Clear();
+            return false;
+        }
+
+        _englishToSpanish.IsPaused = false;
+        _spanishToEnglish.IsPaused = false;
+        _englishPreview?.WaitFor(_englishToSpanish.FirstPreload);
+        _spanishPreview?.WaitFor(_spanishToEnglish.FirstPreload);
+        _previewSentence++;
+
+        // RaisePending deduplicates unchanged text. Resuming is different: the
+        // current pending text must be offered to its preview again.
+        SpokenLanguage? language = _lastPending.Language;
+        string text = _lastPending.Text;
+        if (language is not null && text.Length > 0)
+        {
+            UpdatePreview(language.Value, text);
+        }
+
+        return true;
     }
 
     // The one shared handling of a tracker update: raise each accepted
-    // sentence, send its segment to the pipeline for its direction, then
-    // raise the pending change. Used by both the snapshot and the tick path.
-    private void HandleUpdate(ConversationUpdate update)
+    // sentence, send its segment to the pipeline for its direction when
+    // translation is enabled, then raise the pending change. Used by both the
+    // snapshot and the tick path.
+    private void HandleUpdate(ConversationUpdate update, bool translationEnabled)
     {
+        // Read the setting once for the whole update so every accepted sentence
+        // agrees with the enqueue decision below.
         bool sentenceAccepted = false;
         foreach (AcceptedSentence accepted in update.Accepted)
         {
+            AcceptedSentence sentence = translationEnabled
+                ? accepted
+                : accepted with { WillTranslate = false };
             _previewSentence++;
             sentenceAccepted = true;
 
-            // The event goes out FIRST, then the same instance to the pipeline.
-            SafeInvoke(SentenceAccepted, this, accepted);
-            TranslationPipeline pipeline = accepted.Language == SpokenLanguage.English
-                ? _englishToSpanish
-                : _spanishToEnglish;
-            pipeline.Enqueue(accepted.Segment);
+            // The event goes out FIRST, then the same segment to the pipeline.
+            SafeInvoke(SentenceAccepted, this, sentence);
+            if (translationEnabled)
+            {
+                TranslationPipeline pipeline = sentence.Language == SpokenLanguage.English
+                    ? _englishToSpanish
+                    : _spanishToEnglish;
+                pipeline.Enqueue(sentence.Segment);
+            }
         }
 
         if (sentenceAccepted)
@@ -875,7 +959,7 @@ public sealed class CaptionSession : ICaptionSession
             _spanishPreview?.Clear();
         }
 
-        RaisePending(update.PendingLanguage, update.PendingText);
+        RaisePending(update.PendingLanguage, update.PendingText, translationEnabled);
     }
 
     private void OnPipelineTranslated(object? sender, TranslatedSegment translated)
@@ -911,7 +995,7 @@ public sealed class CaptionSession : ICaptionSession
         _queue?.Writer.TryWrite(new SessionItem(null, language, Preview: translated));
     }
 
-    private void RaisePending(SpokenLanguage? language, string text)
+    private void RaisePending(SpokenLanguage? language, string text, bool translationEnabled)
     {
         if (_lastPending.Language == language && _lastPending.Text == text)
         {
@@ -930,19 +1014,24 @@ public sealed class CaptionSession : ICaptionSession
             _englishPreview?.Clear();
             _spanishPreview?.Clear();
         }
-        else
+        else if (translationEnabled)
         {
-            PreviewTranslator? preview = language == SpokenLanguage.English
-                ? _englishPreview
-                : _spanishPreview;
-            PreviewTranslator? other = language == SpokenLanguage.English
-                ? _spanishPreview
-                : _englishPreview;
-            other?.Clear();
-            preview?.Update(_previewSentence, text);
+            UpdatePreview(language.Value, text);
         }
 
         SafeInvoke(PendingChanged, this, new PendingCaption(language, text));
+    }
+
+    private void UpdatePreview(SpokenLanguage language, string text)
+    {
+        PreviewTranslator? preview = language == SpokenLanguage.English
+            ? _englishPreview
+            : _spanishPreview;
+        PreviewTranslator? other = language == SpokenLanguage.English
+            ? _spanishPreview
+            : _englishPreview;
+        other?.Clear();
+        preview?.Update(_previewSentence, text);
     }
 
     // One subscriber's exception must not end the worker or affect anyone else.

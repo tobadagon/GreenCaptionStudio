@@ -9,6 +9,9 @@ public interface ICaptionSession : IAsyncDisposable
     /// <summary>The language-selection mode used by this session.</summary>
     LanguageMode Mode { get; set; }
 
+    /// <summary>Whether accepted sentences and pending captions are translated.</summary>
+    bool TranslationEnabled { get; set; }
+
     /// <summary>Raised when a complete sentence is accepted.</summary>
     event EventHandler<AcceptedSentence>? SentenceAccepted;
 

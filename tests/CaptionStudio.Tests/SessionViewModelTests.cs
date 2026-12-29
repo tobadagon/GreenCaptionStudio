@@ -719,6 +719,8 @@ public class SessionViewModelTests
     {
         public LanguageMode Mode { get; set; }
 
+        public bool TranslationEnabled { get; set; } = true;
+
         public event EventHandler<AcceptedSentence>? SentenceAccepted;
         public event EventHandler<TranslatedSegment>? SentenceTranslated;
         public event EventHandler<PendingCaption>? PendingChanged;

@@ -1040,6 +1040,237 @@ public class CaptionSessionTests
         Assert.Equal(new[] { false, true }, f.SpanishSource.HiddenRequests);
     }
 
+    // ------------------------------------------------------------------
+    // TranslationEnabled: original-only captions and runtime switching.
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public async Task Translation_is_enabled_by_default()
+    {
+        await using SessionFixture f = new();
+        Assert.True(f.Session.TranslationEnabled);
+    }
+
+    [Fact]
+    public async Task Started_with_translation_off_raises_text_without_requests_or_preloads()
+    {
+        await using SessionFixture f = new(
+            withPreviews: true,
+            gateEnglishPreload: true,
+            gateSpanishPreload: true);
+        f.Session.TranslationEnabled = false;
+        using var accepted = new Collector<AcceptedSentence>();
+        using var pending = new Collector<PendingCaption>();
+        using var translated = new Collector<PendingTranslation>();
+        f.Session.SentenceAccepted += (_, e) => accepted.Add(e);
+        f.Session.PendingChanged += (_, e) => pending.Add(e);
+        f.Session.PendingTranslated += (_, e) => translated.Add(e);
+
+        await f.Session.StartAsync();
+        Assert.True(f.EnglishPipeline.Pipeline.IsPaused);
+        Assert.True(f.SpanishPipeline.Pipeline.IsPaused);
+
+        f.Clock.Advance(1.5);
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, EnglishSentence, f.Clock.NowUtc));
+        f.Clock.Advance(2);
+        await accepted.WaitForCount(1, WaitTimeout);
+        await pending.WaitForCount(1, WaitTimeout);
+
+        Assert.False(accepted.Entries[0].WillTranslate);
+        Assert.Contains(pending.Entries, e => e.Text.Length > 0);
+        Assert.Empty(f.EnglishProvider.Requests);
+        Assert.Empty(f.SpanishProvider.Requests);
+        Assert.Empty(f.EnglishPreview!.Provider.Requests);
+        Assert.Empty(f.SpanishPreview!.Provider.Requests);
+        Assert.False(translated.Collected);
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            f.EnglishPipeline.PreloadProvider!.PreloadEntered.WaitAsync(TimeSpan.FromMilliseconds(50)));
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            f.SpanishPipeline.PreloadProvider!.PreloadEntered.WaitAsync(TimeSpan.FromMilliseconds(50)));
+
+        await f.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task Started_with_translation_off_does_not_send_pending_text_to_previews()
+    {
+        await using SessionFixture f = new(withPreviews: true);
+        f.Session.TranslationEnabled = false;
+        using var pending = new Collector<PendingCaption>();
+        f.Session.PendingChanged += (_, e) => pending.Add(e);
+
+        await f.Session.StartAsync();
+
+        f.Clock.Advance(1.5);
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, "Hello there friend", f.Clock.NowUtc));
+        f.Clock.Advance(0.05);
+        await pending.WaitForCount(1, WaitTimeout);
+
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, "Hello there friend again", f.Clock.NowUtc));
+        f.Clock.Advance(0.05);
+        await pending.WaitForCount(2, WaitTimeout);
+
+        Assert.Contains(pending.Entries, e =>
+            e.Language == SpokenLanguage.English && e.Text == "Hello there friend");
+        Assert.Contains(pending.Entries, e =>
+            e.Language == SpokenLanguage.English && e.Text == "Hello there friend again");
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            f.EnglishPreview!.Provider.WaitForRequestCount(1, TimeSpan.FromMilliseconds(50)));
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            f.SpanishPreview!.Provider.WaitForRequestCount(1, TimeSpan.FromMilliseconds(50)));
+
+        await f.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task Switching_off_skips_the_next_sentence_but_finishes_an_earlier_one()
+    {
+        await using SessionFixture f = new();
+        f.Session.Mode = LanguageMode.Automatic;
+        using var accepted = new Collector<AcceptedSentence>();
+        var secondAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Session.SentenceAccepted += (_, e) =>
+        {
+            accepted.Add(e);
+            if (e.Segment.Text == NeutralText)
+            {
+                secondAccepted.TrySetResult();
+            }
+        };
+
+        await f.Session.StartAsync();
+        f.Clock.Advance(1.5);
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, EnglishSentence, f.Clock.NowUtc));
+        f.Clock.Advance(2);
+        await f.EnglishProvider.WaitForRequestCount(1, WaitTimeout);
+
+        f.Session.TranslationEnabled = false;
+        f.Clock.Advance(1.5);
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, NeutralText, f.Clock.NowUtc));
+        f.Clock.Advance(2);
+        await secondAccepted.Task.WaitAsync(WaitTimeout);
+        Assert.True(accepted.Entries[0].WillTranslate);
+        Assert.False(accepted.Entries.Single(e => e.Segment.Text == NeutralText).WillTranslate);
+
+        // The request that was already in the pipeline still completes after
+        // translation was switched off.
+        f.EnglishProvider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("first"));
+        await f.EnglishCollector.WaitForCount(1, WaitTimeout);
+        Assert.Equal(EnglishSentence, f.EnglishCollector.Entries[0].Source.Text);
+
+        // The sentence accepted while off was never enqueued.
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            f.EnglishProvider.WaitForRequestCount(2, TimeSpan.FromMilliseconds(50)));
+        Assert.Single(f.EnglishProvider.Requests);
+        await f.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task Switching_off_drops_a_preview_answer_that_is_already_queued()
+    {
+        await using SessionFixture f = new(withPreviews: true);
+        f.Session.Mode = LanguageMode.Automatic;
+        using var pending = new Collector<PendingCaption>();
+        using var translated = new Collector<PendingTranslation>();
+        f.Session.PendingChanged += (_, e) => pending.Add(e);
+        f.Session.PendingTranslated += (_, e) => translated.Add(e);
+
+        // Hold the session worker in its first pending callback. The preview
+        // request can then finish and enqueue its answer while the worker is
+        // unable to apply the new TranslationEnabled value.
+        var workerBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int blockFirstPending = 1;
+        f.Session.PendingChanged += (_, _) =>
+        {
+            if (Interlocked.CompareExchange(ref blockFirstPending, 0, 1) == 1)
+            {
+                workerBlocked.TrySetResult();
+                releaseWorker.Task.GetAwaiter().GetResult();
+            }
+        };
+
+        await f.Session.StartAsync();
+        var previewRaised = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.EnglishPreview!.Translator.Translated += (_, _) => previewRaised.TrySetResult();
+        f.Clock.Advance(1.5);
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, "Hello there friend", f.Clock.NowUtc));
+        f.Clock.Advance(0.05);
+        await workerBlocked.Task.WaitAsync(WaitTimeout);
+        await f.EnglishPreview.Provider.WaitForRequestCount(1, WaitTimeout);
+
+        f.Session.TranslationEnabled = false;
+        f.EnglishPreview.Provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("late"));
+        await previewRaised.Task.WaitAsync(WaitTimeout);
+        releaseWorker.TrySetResult();
+
+        // A later pending event is queued behind the preview answer. Once it
+        // is observed, the answer has been processed and must have been dropped.
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, "Hello there friend again", f.Clock.NowUtc));
+        f.Clock.Advance(0.05);
+        await pending.WaitForCount(2, WaitTimeout);
+        Assert.False(translated.Collected);
+        await f.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task Switching_on_resumes_preload_and_previews_current_pending_text()
+    {
+        await using SessionFixture f = new(withPreviews: true, gateEnglishPreload: true);
+        f.Session.TranslationEnabled = false;
+        f.Session.Mode = LanguageMode.Automatic;
+        using var pending = new Collector<PendingCaption>();
+        using var translated = new Collector<PendingTranslation>();
+        var sentenceAccepted = new TaskCompletionSource<AcceptedSentence>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Session.PendingChanged += (_, e) => pending.Add(e);
+        f.Session.PendingTranslated += (_, e) => translated.Add(e);
+        f.Session.SentenceAccepted += (_, e) =>
+        {
+            if (e.Segment.Text == EnglishSentence)
+            {
+                sentenceAccepted.TrySetResult(e);
+            }
+        };
+
+        await f.Session.StartAsync();
+        f.Clock.Advance(1.5);
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, "Hello there friend", f.Clock.NowUtc));
+        f.Clock.Advance(0.05);
+        await pending.WaitForCount(1, WaitTimeout);
+        Assert.Empty(f.EnglishPreview!.Provider.Requests);
+
+        // A tick applies the change without advancing the tracker's fake time,
+        // so the partial sentence remains the current pending text.
+        f.Session.TranslationEnabled = true;
+        FakePreloadableProvider preload = f.EnglishPipeline.PreloadProvider!;
+        await preload.PreloadEntered.WaitAsync(WaitTimeout);
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            f.EnglishPreview.Provider.WaitForRequestCount(1, TimeSpan.FromMilliseconds(50)));
+
+        preload.CompletePreload();
+        await f.EnglishPreview.Provider.WaitForRequestCount(1, WaitTimeout);
+        Assert.Equal("Hello there friend", f.EnglishPreview.Provider.Requests[0].Request.Text);
+        f.EnglishPreview.Provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("Hola"));
+        await translated.WaitForCount(1, WaitTimeout);
+
+        // The next accepted sentence uses translation again. The pending
+        // partial sentence is delivered first when the new snapshot replaces
+        // it, so release that request before checking the new sentence.
+        f.EnglishSource.Raise(Snapshot(SpokenLanguage.English, EnglishSentence, f.Clock.NowUtc));
+        f.Clock.Advance(2);
+        AcceptedSentence accepted = await sentenceAccepted.Task.WaitAsync(WaitTimeout);
+        Assert.True(accepted.WillTranslate);
+        await f.EnglishProvider.WaitForRequestCount(1, WaitTimeout);
+        f.EnglishProvider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("partial"));
+        await f.EnglishCollector.WaitForCount(1, WaitTimeout);
+        await f.EnglishProvider.WaitForRequestCount(2, WaitTimeout);
+        Assert.Equal(EnglishSentence, f.EnglishProvider.Requests[1].Request.Text);
+        f.EnglishProvider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("translated"));
+        await f.EnglishCollector.WaitForCount(2, WaitTimeout);
+        Assert.Equal(EnglishSentence, f.EnglishCollector.Entries[1].Source.Text);
+        await f.Session.StopAsync();
+    }
+
     // ==================================================================
     // Fixture and fakes.
     // ==================================================================

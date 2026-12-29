@@ -329,6 +329,8 @@ internal sealed class FakeCaptionSession : ICaptionSession
 {
     public LanguageMode Mode { get; set; }
 
+    public bool TranslationEnabled { get; set; } = true;
+
     public event EventHandler<AcceptedSentence>? SentenceAccepted;
 
     public event EventHandler<TranslatedSegment>? SentenceTranslated;

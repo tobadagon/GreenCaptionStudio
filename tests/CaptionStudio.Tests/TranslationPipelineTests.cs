@@ -770,6 +770,215 @@ public class TranslationPipelineTests
         }
     }
 
+    // ---- pausing preloads ----
+
+    [Fact]
+    public async Task Paused_start_resume_preloads_and_segment_waits_for_current_gate()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        var results = new ResultCollector();
+        pipeline.SegmentTranslated += (_, r) => results.Add(r);
+        pipeline.IsPaused = true;
+        pipeline.Start();
+        try
+        {
+            Task initial = pipeline.FirstPreload;
+            Assert.False(initial.IsCompleted);
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                provider.WaitForPreloadCount(1).WaitAsync(TimeSpan.FromMilliseconds(50)));
+
+            // The segment is already queued when resume replaces the gate. It
+            // must follow the replacement rather than wait on the old task.
+            Assert.True(pipeline.Enqueue(Seg(1)));
+            pipeline.IsPaused = false;
+            Task resumed = pipeline.FirstPreload;
+            Assert.NotSame(initial, resumed);
+            Assert.False(resumed.IsCompleted);
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                provider.Translations.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(50)));
+            provider.CompletePreload(0);
+            await resumed.WaitAsync(WaitTimeout);
+            await provider.Translations.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+            provider.Translations.Requests[0].Completion.TrySetResult(TranslationResult.Ok("one"));
+            await results.WaitForCount(1).WaitAsync(WaitTimeout);
+            Assert.Equal("one", Assert.Single(results.Results).Translation);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Paused_run_does_not_repeat_preload_on_fake_clock()
+    {
+        var time = new FakeTimeProvider();
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options, time);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task first = pipeline.FirstPreload;
+            provider.CompletePreload(0);
+            await first.WaitAsync(WaitTimeout);
+            await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+
+            pipeline.IsPaused = true;
+            time.Advance(TimeSpan.FromMinutes(4));
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                provider.WaitForPreloadCount(2).WaitAsync(TimeSpan.FromMilliseconds(50)));
+            Assert.Single(provider.Preloads);
+
+            pipeline.IsPaused = false;
+            await provider.WaitForPreloadCount(2).WaitAsync(WaitTimeout);
+            provider.CompletePreload(1);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Resume_after_completed_preload_creates_new_gate_and_preload()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task first = pipeline.FirstPreload;
+            provider.CompletePreload(0);
+            await first.WaitAsync(WaitTimeout);
+
+            pipeline.IsPaused = true;
+            pipeline.IsPaused = false;
+            Task resumed = pipeline.FirstPreload;
+            Assert.NotSame(first, resumed);
+            Assert.False(resumed.IsCompleted);
+            await provider.WaitForPreloadCount(2).WaitAsync(WaitTimeout);
+            provider.CompletePreload(1);
+            await resumed.WaitAsync(WaitTimeout);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Older_preload_does_not_complete_resume_gate()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task older = pipeline.FirstPreload;
+            pipeline.IsPaused = true;
+            pipeline.IsPaused = false;
+            Task replacement = pipeline.FirstPreload;
+            Assert.NotSame(older, replacement);
+
+            provider.CompletePreload(0);
+            await older.WaitAsync(WaitTimeout);
+            Assert.False(replacement.IsCompleted);
+            await provider.WaitForPreloadCount(2).WaitAsync(WaitTimeout);
+            provider.CompletePreload(1);
+            await replacement.WaitAsync(WaitTimeout);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Segment_translates_while_paused_after_first_preload()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        var results = new ResultCollector();
+        pipeline.SegmentTranslated += (_, r) => results.Add(r);
+        pipeline.Start();
+        try
+        {
+            await provider.WaitForPreloadCount(1).WaitAsync(WaitTimeout);
+            Task first = pipeline.FirstPreload;
+            provider.CompletePreload(0);
+            await first.WaitAsync(WaitTimeout);
+            pipeline.IsPaused = true;
+
+            Assert.True(pipeline.Enqueue(Seg(1)));
+            await provider.Translations.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+            provider.Translations.Requests[0].Completion.TrySetResult(TranslationResult.Ok("one"));
+            await results.WaitForCount(1).WaitAsync(WaitTimeout);
+            Assert.Equal("one", Assert.Single(results.Results).Translation);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Stop_while_paused_completes_FirstPreload_without_starting_preload()
+    {
+        var provider = new FakePreloadableProvider { GatePreloads = true };
+        var pipeline = new TranslationPipeline(provider, Options);
+        pipeline.IsPaused = true;
+        pipeline.Start();
+        try
+        {
+            Task first = pipeline.FirstPreload;
+            Assert.False(first.IsCompleted);
+            await pipeline.StopAsync().WaitAsync(WaitTimeout);
+            await first.WaitAsync(WaitTimeout);
+            Assert.True(first.IsCompleted);
+            Assert.Empty(provider.Preloads);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task IsPaused_has_no_effect_without_preload_support_and_survives_restart()
+    {
+        var provider = new FakeProvider();
+        var pipeline = new TranslationPipeline(provider, Options);
+        var results = new ResultCollector();
+        pipeline.SegmentTranslated += (_, r) => results.Add(r);
+        pipeline.IsPaused = true;
+        Assert.True(pipeline.FirstPreload.IsCompleted);
+        pipeline.Start();
+        try
+        {
+            Assert.True(pipeline.FirstPreload.IsCompleted);
+            Assert.True(pipeline.Enqueue(Seg(1)));
+            await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+            provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("one"));
+            await results.WaitForCount(1).WaitAsync(WaitTimeout);
+
+            await pipeline.StopAsync();
+            Assert.True(pipeline.IsPaused);
+            pipeline.Start();
+            Assert.True(pipeline.IsPaused);
+            Assert.True(pipeline.FirstPreload.IsCompleted);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
     // ---- helpers ----
 
     /// <summary>

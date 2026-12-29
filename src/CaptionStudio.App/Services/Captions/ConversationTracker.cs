@@ -8,7 +8,11 @@ namespace CaptionStudio.App.Services.Captions;
 /// </summary>
 /// <param name="Segment">The finished segment.</param>
 /// <param name="Language">The recognizer whose language the segment was accepted as.</param>
-public sealed record AcceptedSentence(CaptionSegment Segment, SpokenLanguage Language);
+/// <param name="WillTranslate">False when no translation will follow.</param>
+public sealed record AcceptedSentence(
+    CaptionSegment Segment,
+    SpokenLanguage Language,
+    bool WillTranslate = true);
 
 /// <summary>
 /// What a <see cref="ConversationTracker"/> step returns: the sentences

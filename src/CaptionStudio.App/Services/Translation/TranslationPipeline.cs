@@ -51,6 +51,24 @@ public sealed class TranslationPipeline : IAsyncDisposable
         Stopping,
     }
 
+    /// <summary>State belonging to one preload worker run.</summary>
+    private sealed class PreloadState
+    {
+        public TaskCompletionSource FirstPreload { get; set; } = NewCompletion();
+
+        public TaskCompletionSource Changed { get; set; } = NewCompletion();
+
+        public static TaskCompletionSource NewCompletion() =>
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Wakes the worker; called only while holding the pipeline sync object.</summary>
+        public void Signal()
+        {
+            Changed.TrySetResult();
+            Changed = NewCompletion();
+        }
+    }
+
     private readonly ITranslationProvider _provider;
     private readonly TranslationPipelineOptions _options;
     private readonly TimeProvider _time;
@@ -66,7 +84,8 @@ public sealed class TranslationPipeline : IAsyncDisposable
     private CancellationTokenSource? _cancellation;
     private Task? _worker;
     private Task? _preloadWorker;
-    private Task _firstPreload = Task.CompletedTask;
+    private PreloadState? _preload;
+    private bool _isPaused;
 
     // The in-progress stop. A StopAsync/DisposeAsync call that arrives while
     // a stop is running awaits this same task; it is cleared once the stop
@@ -85,9 +104,11 @@ public sealed class TranslationPipeline : IAsyncDisposable
     public event EventHandler<TranslatedSegment>? SegmentTranslated;
 
     /// <summary>
-    /// Completes when the current run's first preload attempt ends, whether it
-    /// succeeds, fails, or is cancelled. It is completed before <see cref="Start"/>
-    /// and when the provider cannot preload.
+    /// Completes when the current preload gate ends, whether it succeeds, fails,
+    /// or is cancelled. A run started while paused has an incomplete gate until
+    /// a preload ends after resuming, or until the run is stopped. Resuming a
+    /// running pipeline replaces it with a new incomplete gate. It is completed
+    /// before <see cref="Start"/> and when the provider cannot preload.
     /// </summary>
     public Task FirstPreload
     {
@@ -95,7 +116,48 @@ public sealed class TranslationPipeline : IAsyncDisposable
         {
             lock (_sync)
             {
-                return _firstPreload;
+                return _preload?.FirstPreload.Task ?? Task.CompletedTask;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pauses preload attempts without rejecting enqueued segments. The default
+    /// is false. Safe to set from any thread, including before <see cref="Start"/>;
+    /// the value survives stop and restart. Resuming a running pipeline starts a
+    /// preload immediately and replaces <see cref="FirstPreload"/>. Without
+    /// preload support this property has no effect.
+    /// </summary>
+    public bool IsPaused
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _isPaused;
+            }
+        }
+        set
+        {
+            lock (_sync)
+            {
+                if (_isPaused == value)
+                {
+                    return;
+                }
+
+                _isPaused = value;
+                if (_preload is not null && _state == PipelineState.Running)
+                {
+                    if (!value)
+                    {
+                        // The model may have been unloaded while paused. Only
+                        // this new gate may be completed by the next preload.
+                        _preload.FirstPreload = PreloadState.NewCompletion();
+                    }
+
+                    _preload.Signal();
+                }
             }
         }
     }
@@ -142,22 +204,20 @@ public sealed class TranslationPipeline : IAsyncDisposable
 
             CancellationTokenSource cancellation = new();
             Channel<CaptionSegment> queue = Channel.CreateUnbounded<CaptionSegment>();
-            TaskCompletionSource? firstPreload = _preloadableProvider is null
-                ? null
-                : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _firstPreload = firstPreload?.Task ?? Task.CompletedTask;
+            PreloadState? preload = _preloadableProvider is null ? null : new PreloadState();
+            _preload = preload;
             _cancellation = cancellation;
             _queue = queue;
             _state = PipelineState.Running;
-            if (firstPreload is not null)
+            if (preload is not null)
             {
                 _preloadWorker = Task.Run(() => RunPreloadWorkerAsync(
                     _preloadableProvider!,
                     cancellation.Token,
-                    firstPreload));
+                    preload));
             }
 
-            _worker = Task.Run(() => RunWorkerAsync(queue, cancellation.Token, firstPreload?.Task));
+            _worker = Task.Run(() => RunWorkerAsync(queue, cancellation.Token, preload));
         }
     }
 
@@ -198,6 +258,9 @@ public sealed class TranslationPipeline : IAsyncDisposable
         Task stopping;
         lock (_sync)
         {
+            // A paused run has no preload that could complete this gate. Stop
+            // must release it even when the provider ignores cancellation.
+            _preload?.FirstPreload.TrySetResult();
             switch (_state)
             {
                 case PipelineState.Stopped:
@@ -235,6 +298,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
         Task? preloadWorker;
         CancellationTokenSource? cancellation;
         Channel<CaptionSegment>? queue;
+        PreloadState? preload;
 
         lock (_sync)
         {
@@ -242,6 +306,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
             preloadWorker = _preloadWorker;
             cancellation = _cancellation;
             queue = _queue;
+            preload = _preload;
         }
 
         try
@@ -282,6 +347,7 @@ public sealed class TranslationPipeline : IAsyncDisposable
                 _preloadWorker = null;
                 _stopping = null;
                 _state = PipelineState.Stopped;
+                preload?.FirstPreload.TrySetResult();
 
                 // Clear the context too: the next run starts fresh.
                 _context.Clear();
@@ -308,37 +374,23 @@ public sealed class TranslationPipeline : IAsyncDisposable
 
     /// <summary>
     /// The worker loop: reads segments one at a time, translates each with
-    /// the current context and raises the result. The first segment waits for
-    /// the first preload attempt when the provider supports preloading. Ends
-    /// quietly when the cancellation token is cancelled (<see cref="StopAsync"/>
-    /// or <see cref="DisposeAsync"/>).
+    /// the current context and raises the result. Before every segment it waits
+    /// for the current preload gate when the provider supports preloading. The
+    /// gate is normally already complete; resume replaces it so the next
+    /// segment waits for the new attempt. Ends quietly when the cancellation
+    /// token is cancelled (<see cref="StopAsync"/> or <see cref="DisposeAsync"/>).
     /// </summary>
     private async Task RunWorkerAsync(
         Channel<CaptionSegment> queue,
         CancellationToken cancellationToken,
-        Task? firstPreload)
+        PreloadState? preload)
     {
         try
         {
             await foreach (CaptionSegment segment in queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (firstPreload is not null)
-                {
-                    try
-                    {
-                        await firstPreload.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception)
-                    {
-                        // A failed first preload must not prevent translation.
-                    }
-
-                    firstPreload = null;
-                }
+                await WaitForCurrentPreloadAsync(preload, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 TranslatedSegment translated = await TranslateSegmentAsync(segment, cancellationToken).ConfigureAwait(false);
                 if (cancellationToken.IsCancellationRequested)
@@ -358,40 +410,118 @@ public sealed class TranslationPipeline : IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs preload attempts independently of translation. The first attempt
-    /// completes <paramref name="firstPreload"/> however it ends; later
-    /// attempts are separated by four minutes on <see cref="TimeProvider"/>.
-    /// All provider failures are contained here so they cannot end translation
-    /// or escape into <see cref="StopAsync"/>.
+    /// Waits for the current preload gate. Resuming replaces that gate without
+    /// completing the old one, so a wait also listens for the state-change
+    /// signal and starts again with the replacement task.
+    /// </summary>
+    private async Task WaitForCurrentPreloadAsync(
+        PreloadState? preload,
+        CancellationToken cancellationToken)
+    {
+        if (preload is null)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            Task current;
+            Task changed;
+            lock (_sync)
+            {
+                current = preload.FirstPreload.Task;
+                changed = preload.Changed.Task;
+                if (current.IsCompleted)
+                {
+                    return;
+                }
+            }
+
+            // A resume signals Changed and installs a new FirstPreload. An
+            // older attempt may instead complete its own captured gate; either
+            // way, re-read the current gate before translating.
+            await Task.WhenAny(current, changed).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Runs preload attempts independently of translation. An attempt completes
+    /// the gate that was current when it started, however it ends. Later
+    /// attempts are separated by four minutes on <see cref="TimeProvider"/>,
+    /// except that resuming starts one immediately. While paused the worker
+    /// waits for a state change instead of starting an attempt. All provider
+    /// failures are contained here so they cannot end translation or escape
+    /// into <see cref="StopAsync"/>.
     /// </summary>
     private async Task RunPreloadWorkerAsync(
         IPreloadableProvider provider,
         CancellationToken cancellationToken,
-        TaskCompletionSource firstPreload)
+        PreloadState state)
     {
         // A provider may ignore cancellation. Release the public gate as soon
         // as this run is cancelled, without changing StopAsync's wait for the
-        // provider itself.
-        using CancellationTokenRegistration registration = cancellationToken.Register(
-            () => firstPreload.TrySetResult());
+        // provider itself. Reading the current gate also covers a resume that
+        // replaced it while an older attempt was running.
+        using CancellationTokenRegistration registration = cancellationToken.Register(() =>
+        {
+            lock (_sync)
+            {
+                state.FirstPreload.TrySetResult();
+            }
+        });
 
+        bool preloadDue = true;
         try
         {
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                try
+                Task changed;
+                bool paused;
+                TaskCompletionSource? attempt = null;
+                lock (_sync)
                 {
-                    await provider.PreloadAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception) when (!cancellationToken.IsCancellationRequested)
-                {
-                    // A preload is best-effort. In particular, a server that
-                    // does not implement the endpoint must not stop translation.
+                    paused = _isPaused;
+                    changed = state.Changed.Task;
+                    if (!paused && (preloadDue || !state.FirstPreload.Task.IsCompleted))
+                    {
+                        // Capture the gate with the attempt. If resume replaces
+                        // it while this provider call is running, this attempt
+                        // cannot complete the replacement.
+                        attempt = state.FirstPreload;
+                        preloadDue = false;
+                    }
                 }
 
-                firstPreload.TrySetResult();
-                await Task.Delay(PreloadInterval, _time, cancellationToken).ConfigureAwait(false);
+                if (paused)
+                {
+                    await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (attempt is not null)
+                {
+                    try
+                    {
+                        await provider.PreloadAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // A preload is best-effort. In particular, a server that
+                        // does not implement the endpoint must not stop translation.
+                    }
+                    finally
+                    {
+                        attempt.TrySetResult();
+                    }
+
+                    continue;
+                }
+
+                if (await WaitForPreloadDelayAsync(changed, cancellationToken).ConfigureAwait(false))
+                {
+                    preloadDue = true;
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -404,10 +534,41 @@ public sealed class TranslationPipeline : IAsyncDisposable
         }
         finally
         {
-            // Also release a segment waiting on the first attempt if the
-            // worker ends because of cancellation or an unexpected failure.
-            firstPreload.TrySetResult();
+            // Also release a segment waiting on the current gate if the worker
+            // ends because of cancellation or an unexpected failure.
+            lock (_sync)
+            {
+                state.FirstPreload.TrySetResult();
+            }
         }
+    }
+
+    /// <summary>Waits for the repeat interval or a pause/resume signal.</summary>
+    private async Task<bool> WaitForPreloadDelayAsync(
+        Task changed,
+        CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource delayCancellation =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task delay = Task.Delay(PreloadInterval, _time, delayCancellation.Token);
+        Task winner = await Task.WhenAny(delay, changed).ConfigureAwait(false);
+        if (winner == delay)
+        {
+            await delay.ConfigureAwait(false);
+            return true;
+        }
+
+        delayCancellation.Cancel();
+        try
+        {
+            await delay.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The state change won; the abandoned repeat timer is cancelled.
+        }
+
+        return false;
     }
 
     /// <summary>
