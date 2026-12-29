@@ -14,8 +14,9 @@ public sealed record PreviewTranslation(long Sentence, string Source, string Tra
 
 /// <summary>
 /// Translates the newest unfinished sentence repeatedly, without waiting for
-/// the sentence to finish. Only one provider request runs at a time, and
-/// request starts are separated by <paramref name="minInterval"/>.
+/// the sentence to finish. Requests start after several changes or an idle
+/// delay. Only one provider request runs at a time, and request starts are
+/// separated by <paramref name="minInterval"/>.
 /// </summary>
 /// <remarks>
 /// This class is not connected to the UI yet. It does not log caption text or
@@ -29,8 +30,11 @@ public sealed class PreviewTranslator : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly TimeSpan _minInterval;
     private readonly TimeSpan _failurePause;
+    private readonly int _changesPerRequest;
+    private readonly TimeSpan _idleDelay;
     private readonly object _sync = new();
     private readonly Task _worker;
+    private readonly HashSet<TextUpdate> _sent = [];
 
     private TextUpdate? _lastUpdate;
     private TextUpdate? _latest;
@@ -43,6 +47,9 @@ public sealed class PreviewTranslator : IAsyncDisposable
     private long _lastRequestStart;
     private bool _hasFailure;
     private long _failureStart;
+    private int _changeCount;
+    private long _lastChange;
+    private bool _hasLastChange;
 
     /// <summary>
     /// Raised for a successful, non-empty translation whose sentence is still
@@ -58,13 +65,17 @@ public sealed class PreviewTranslator : IAsyncDisposable
     /// <param name="time">The clock and timer source used for all delays.</param>
     /// <param name="minInterval">The minimum time between request starts.</param>
     /// <param name="failurePause">The pause after a failed, empty, or throwing request.</param>
+    /// <param name="changesPerRequest">The number of changes that makes the newest text due.</param>
+    /// <param name="idleDelay">The quiet period after which an unsent text becomes due.</param>
     public PreviewTranslator(
         ITranslationProvider provider,
         string sourceLanguage,
         string targetLanguage,
         TimeProvider time,
         TimeSpan minInterval,
-        TimeSpan failurePause)
+        TimeSpan failurePause,
+        int changesPerRequest,
+        TimeSpan idleDelay)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(sourceLanguage);
@@ -80,12 +91,24 @@ public sealed class PreviewTranslator : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(failurePause));
         }
 
+        if (changesPerRequest < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(changesPerRequest));
+        }
+
+        if (idleDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(idleDelay));
+        }
+
         _provider = provider;
         _sourceLanguage = sourceLanguage;
         _targetLanguage = targetLanguage;
         _time = time;
         _minInterval = minInterval;
         _failurePause = failurePause;
+        _changesPerRequest = changesPerRequest;
+        _idleDelay = idleDelay;
         _worker = Task.Run(RunAsync);
     }
 
@@ -107,9 +130,33 @@ public sealed class PreviewTranslator : IAsyncDisposable
                 return;
             }
 
+            bool newSentence = _lastUpdate is not TextUpdate last || last.Sentence != update.Sentence;
+            bool textChanged = _lastUpdate is not TextUpdate lastUpdate || lastUpdate.Text != update.Text;
+            if (newSentence)
+            {
+                ResetChangeLocked();
+                _sent.Clear();
+            }
+
             _lastUpdate = update;
             _latest = update;
-            _waiting = WordCounter.Count(update.Text) >= 2 ? update : null;
+            if (WordCounter.Count(update.Text) < 2)
+            {
+                ResetChangeLocked();
+                _waiting = null;
+            }
+            else
+            {
+                if (newSentence || textChanged)
+                {
+                    _changeCount++;
+                    _lastChange = _time.GetTimestamp();
+                    _hasLastChange = true;
+                }
+
+                _waiting = update;
+            }
+
             SignalLocked();
         }
     }
@@ -163,8 +210,17 @@ public sealed class PreviewTranslator : IAsyncDisposable
         _lastUpdate = null;
         _latest = null;
         _waiting = null;
+        ResetChangeLocked();
+        _sent.Clear();
         TryCancel(_active?.Cancellation);
         SignalLocked();
+    }
+
+    private void ResetChangeLocked()
+    {
+        _changeCount = 0;
+        _lastChange = 0;
+        _hasLastChange = false;
     }
 
     private static void TryCancel(CancellationTokenSource? cancellation)
@@ -207,6 +263,29 @@ public sealed class PreviewTranslator : IAsyncDisposable
         return delay;
     }
 
+    private bool IsDueLocked(TextUpdate pending)
+    {
+        if (_changeCount >= _changesPerRequest)
+        {
+            return true;
+        }
+
+        return _hasLastChange &&
+            _time.GetElapsedTime(_lastChange) >= _idleDelay &&
+            !_sent.Contains(pending);
+    }
+
+    private TimeSpan IdleDelayLocked(TextUpdate pending)
+    {
+        if (!_hasLastChange || _sent.Contains(pending))
+        {
+            return Timeout.InfiniteTimeSpan;
+        }
+
+        TimeSpan remaining = _idleDelay - _time.GetElapsedTime(_lastChange);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
     /// <summary>
     /// The single worker. It claims at most one request, awaits its answer,
     /// and then waits for either a newer update or the next permitted start.
@@ -229,14 +308,21 @@ public sealed class PreviewTranslator : IAsyncDisposable
                 change = _change.Task;
                 if (_active is null && _waiting is TextUpdate pending)
                 {
-                    TimeSpan nextDelay = NextRequestDelayLocked();
-                    if (nextDelay <= TimeSpan.Zero)
+                    if (IsDueLocked(pending))
                     {
-                        request = StartRequestLocked(pending);
+                        TimeSpan nextDelay = NextRequestDelayLocked();
+                        if (nextDelay <= TimeSpan.Zero)
+                        {
+                            request = StartRequestLocked(pending);
+                        }
+                        else
+                        {
+                            delay = nextDelay;
+                        }
                     }
                     else
                     {
-                        delay = nextDelay;
+                        delay = IdleDelayLocked(pending);
                     }
                 }
             }
@@ -257,6 +343,8 @@ public sealed class PreviewTranslator : IAsyncDisposable
         Request request = new(pending.Sentence, pending.Text, _epoch, cancellation);
         _active = request;
         _waiting = null;
+        _sent.Add(pending);
+        ResetChangeLocked();
         _lastRequestStart = _time.GetTimestamp();
         _hasRequestStart = true;
         return request;

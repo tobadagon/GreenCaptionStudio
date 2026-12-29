@@ -446,12 +446,212 @@ public class PreviewTranslatorTests
         Assert.Equal(["first translation", "second translation"], results.Results.Select(r => r.Translation));
     }
 
+    [Fact]
+    public async Task Update_ThreeChangesWait_ForFourthToSendNewest()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 4,
+            idleDelay: TimeSpan.FromSeconds(30));
+
+        translator.Update(1, "first text");
+        translator.Update(1, "second text");
+        translator.Update(1, "third text");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        translator.Update(1, "fourth text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+
+        Assert.Equal("fourth text", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task Update_IdlePause_SendsNewestOnce_AndDoesNotRepeatIt()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 4,
+            idleDelay: TimeSpan.FromSeconds(2));
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("first text", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(2).WaitAsync(TimeSpan.FromMilliseconds(100)));
+    }
+
+    [Fact]
+    public async Task Update_ChangeRestartsIdleWait()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 4,
+            idleDelay: TimeSpan.FromSeconds(2));
+
+        translator.Update(1, "first text");
+        await time.WaitForTimerCount(1).WaitAsync(WaitTimeout);
+        time.Advance(TimeSpan.FromSeconds(1));
+        translator.Update(1, "second text");
+        await time.WaitForTimerCount(2).WaitAsync(WaitTimeout);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("second text", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task Update_RequestStarts_ResetsChangeCounter()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 2,
+            idleDelay: TimeSpan.FromSeconds(30));
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        translator.Update(1, "second text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("first translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+
+        translator.Update(1, "third text");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(2).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        translator.Update(1, "fourth text");
+        await provider.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+        Assert.Equal("fourth text", provider.Requests[1].Request.Text);
+        provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("second translation"));
+    }
+
+    [Fact]
+    public async Task Update_NewSentence_ResetsChangeCounter()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 2,
+            idleDelay: TimeSpan.FromSeconds(30));
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        translator.Update(1, "second text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("first translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+
+        translator.Update(2, "third text");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(2).WaitAsync(TimeSpan.FromMilliseconds(100)));
+        translator.Update(2, "fourth text");
+        await provider.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+        Assert.Equal("fourth text", provider.Requests[1].Request.Text);
+        provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("second translation"));
+    }
+
+    [Fact]
+    public async Task Update_Clear_ResetsChangeCounterAndIdleWait()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 2,
+            idleDelay: TimeSpan.FromSeconds(30));
+
+        translator.Update(1, "first text");
+        translator.Clear();
+        translator.Update(1, "second text");
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => provider.WaitForRequestCount(1).WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        translator.Update(1, "third text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        Assert.Equal("third text", provider.Requests[0].Request.Text);
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("translation"));
+    }
+
+    [Fact]
+    public async Task Update_DuringRunningRequest_CountsTowardNextRequest()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        await using var translator = NewTranslator(
+            provider,
+            time,
+            changesPerRequest: 2,
+            idleDelay: TimeSpan.FromSeconds(30));
+        var results = new ResultCollector();
+        translator.Translated += (_, result) => results.Add(result);
+
+        translator.Update(1, "first text");
+        translator.Update(1, "second text");
+        await provider.WaitForRequestCount(1).WaitAsync(WaitTimeout);
+        translator.Update(1, "third text");
+        translator.Update(1, "fourth text");
+        Assert.Single(provider.Requests);
+
+        provider.Requests[0].Completion.TrySetResult(TranslationResult.Ok("first translation"));
+        await results.WaitForCount(1).WaitAsync(WaitTimeout);
+        await provider.WaitForRequestCount(2).WaitAsync(WaitTimeout);
+        Assert.Equal("fourth text", provider.Requests[1].Request.Text);
+        provider.Requests[1].Completion.TrySetResult(TranslationResult.Ok("second translation"));
+    }
+
+    [Fact]
+    public void Constructor_InvalidBatchingParameters_Throw()
+    {
+        var provider = new FakeProvider();
+        var time = new FakeTimeProvider();
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => NewTranslator(provider, time, changesPerRequest: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => NewTranslator(provider, time, idleDelay: TimeSpan.FromTicks(-1)));
+    }
+
     private static PreviewTranslator NewTranslator(
         ITranslationProvider provider,
         TimeProvider time,
         TimeSpan minInterval = default,
-        TimeSpan failurePause = default) =>
-        new(provider, "English", "Spanish", time, minInterval, failurePause);
+        TimeSpan failurePause = default,
+        int changesPerRequest = 1,
+        TimeSpan idleDelay = default) =>
+        new(provider, "English", "Spanish", time, minInterval, failurePause, changesPerRequest, idleDelay);
 
     /// <summary>A provider whose answers the test releases explicitly.</summary>
     private sealed class FakeProvider : ITranslationProvider

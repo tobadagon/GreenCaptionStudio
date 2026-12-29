@@ -1090,7 +1090,9 @@ public class CaptionSessionTests
                 language == SpokenLanguage.English ? "Spanish" : "English",
                 TimeProvider.System,
                 TimeSpan.Zero,
-                TimeSpan.FromSeconds(5));
+                TimeSpan.FromSeconds(5),
+                1,
+                TimeSpan.Zero);
         }
     }
 

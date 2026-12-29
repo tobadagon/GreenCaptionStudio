@@ -157,14 +157,18 @@ public sealed class CaptionSessionFactory
             second.TranslationName,
             _time,
             TimeSpan.FromMilliseconds(700),
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(5),
+            4,
+            TimeSpan.FromSeconds(2));
         var spanishPreview = new PreviewTranslator(
             spanishProvider,
             second.TranslationName,
             first.TranslationName,
             _time,
             TimeSpan.FromMilliseconds(700),
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(5),
+            4,
+            TimeSpan.FromSeconds(2));
 
         return new CaptionSession(
             englishSource,
