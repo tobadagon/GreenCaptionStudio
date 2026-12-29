@@ -15,10 +15,13 @@ Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
   LiveCaptionsTranslator. Measured with the same 36 seconds of speech on
   qwen3.5:9b: 22 requests instead of 48, model busy 19% instead of 37%.
 
+- The preload writes one token, so it ends when the model is really ready.
+  Seen on the laptop: the first requests after a restart stalled about 17 s.
+
 All 1,183 non-RealSystem tests pass.
 
 ## Next
-- Compare GPU use on the desktop with the second test copy.
+- Compare GPU use on the desktop with the third test copy.
 
 ## Open questions
 - The first test on the desktop peaked at 79% GPU, against 10% for
