@@ -11,17 +11,14 @@ Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
 - Live previews and the paragraph limit work for Chinese and Japanese
   (`e370cdc`).
 - Ollama is used through its own `/api/chat` with `think: false` (`b10e7b3`).
-
-## In progress
 - Fewer live translations: after 4 changes or a 2 second pause, like
-  LiveCaptionsTranslator. Written by the local model from `.agent/task.md`;
-  its result is uncommitted until it has been reviewed and tested.
+  LiveCaptionsTranslator. Measured with the same 36 seconds of speech on
+  qwen3.5:9b: 22 requests instead of 48, model busy 19% instead of 37%.
+
+All 1,183 non-RealSystem tests pass.
 
 ## Next
-1. Review, test and commit the timing change.
-2. Repeat the one-minute replay on qwen3.5:9b. Before the change: 74 requests,
-   model busy 34% of the time. LiveCaptionsTranslator's rules: 32 and 16%.
-3. Make a new test copy for the desktop and compare GPU use there.
+- Compare GPU use on the desktop with the second test copy.
 
 ## Open questions
 - The first test on the desktop peaked at 79% GPU, against 10% for
