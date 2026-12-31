@@ -73,19 +73,24 @@
 
                 <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                     <StackPanel>
-                        <TextBlock Text="3. Choose the translation" Style="{StaticResource SectionTitleText}" />
+                        <TextBlock Text="3. Choose the translation, or go without" Style="{StaticResource SectionTitleText}" />
                         <TextBlock Text="{Binding TranslationText}"
                                    Style="{StaticResource BodyText}"
                                    Margin="0,10,0,0" />
-                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <WrapPanel Margin="0,10,0,0">
                             <Button Content="Use free Google Translation"
                                     Command="{Binding UseFreeGoogleCommand}"
-                                    Style="{StaticResource AccentButton}" />
+                                    Style="{StaticResource AccentButton}"
+                                    Margin="0,0,8,8" />
                             <Button Content="Other services…"
                                     Command="{Binding OpenSettingsCommand}"
-                                    Margin="8,0,0,0" />
-                        </StackPanel>
-                        <TextBlock Text="The text of the conversation is sent to Google. This free service is not official and can stop working at any time. For an AI model on this computer or your own key, choose Other services."
+                                    Margin="0,0,8,8" />
+                            <Button Content="Captions without translation"
+                                    Command="{Binding UseOriginalOnlyCommand}"
+                                    ToolTip="Show only what was said. Nothing is sent for translation."
+                                    Margin="0,0,8,8" />
+                        </WrapPanel>
+                        <TextBlock Text="With Google, the text of the conversation is sent to Google. This free service is not official and can stop working at any time. For an AI model on this computer or your own key, choose Other services."
                                    Style="{StaticResource MutedText}"
                                    Margin="0,10,0,0" />
                         <TextBlock Text="{Binding Message}" Margin="0,10,0,0">

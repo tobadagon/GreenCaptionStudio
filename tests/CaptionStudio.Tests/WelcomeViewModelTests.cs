@@ -14,6 +14,7 @@ public class WelcomeViewModelTests
 {
     private const string TranslationReadyText = "Translation is set up. You can change it in Settings.";
     private const string TranslationNotReadyText = "Choose how the captions are translated.";
+    private const string OriginalOnlyText = "Captions only, without translation. You can change this on the captions page.";
     private const string SaveFailedText = "The settings could not be saved.";
 
     [Fact]
@@ -34,11 +35,13 @@ public class WelcomeViewModelTests
         Assert.Same(translations, vm.Translations);
         Assert.True(vm.AreRequirementsReady);
         Assert.False(vm.IsTranslationReady);
+        Assert.False(vm.IsTranslationChosen);
         Assert.Equal(TranslationNotReadyText, vm.TranslationText);
         Assert.False(vm.IsBusy);
         Assert.Equal(string.Empty, vm.Message);
         Assert.False(vm.FinishCommand.CanExecute(null));
         Assert.True(vm.UseFreeGoogleCommand.CanExecute(null));
+        Assert.True(vm.UseOriginalOnlyCommand.CanExecute(null));
         Assert.True(vm.OpenSettingsCommand.CanExecute(null));
         Assert.True(vm.SkipCommand.CanExecute(null));
 
@@ -103,6 +106,7 @@ public class WelcomeViewModelTests
 
         Assert.False(vm.IsTranslationReady);
         Assert.Contains(nameof(WelcomeViewModel.IsTranslationReady), changedProperties);
+        Assert.Contains(nameof(WelcomeViewModel.IsTranslationChosen), changedProperties);
         Assert.Contains(nameof(WelcomeViewModel.TranslationText), changedProperties);
         Assert.True(finishNotifications > 0);
 
@@ -112,6 +116,165 @@ public class WelcomeViewModelTests
         Assert.True(vm.IsTranslationReady);
         Assert.Equal(TranslationReadyText, vm.TranslationText);
         Assert.True(vm.FinishCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task UseOriginalOnlyCommand_SetsViewAndClearsMessageWithoutSaving()
+    {
+        var config = NewConfig();
+        var store = new FakeConfigStore { FailSave = true };
+        var requirements = NewRequirements();
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard());
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
+
+        await ExecuteAsync(vm, vm.UseFreeGoogleCommand);
+
+        Assert.Equal(SaveFailedText, vm.Message);
+        Assert.Equal(CaptionView.Both, conversation.View);
+        Assert.Equal(2, store.SaveCount);
+
+        vm.UseOriginalOnlyCommand.Execute(null);
+
+        Assert.Equal(CaptionView.OriginalOnly, conversation.View);
+        Assert.Equal(string.Empty, vm.Message);
+        Assert.True(vm.IsTranslationChosen);
+        Assert.Equal(2, store.SaveCount);
+    }
+
+    [Fact]
+    public void FinishCommand_WithOriginalOnlyAndNoTranslation_SetsWelcomeDoneSavesAndOpensLiveSession()
+    {
+        var config = NewConfig();
+        var store = new FakeConfigStore();
+        var requirements = NewRequirements();
+        SetReady(requirements, true);
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard()) { View = CaptionView.OriginalOnly };
+        var liveSessionOpened = 0;
+        var vm = NewViewModel(
+            config, store, requirements, translations,
+            openLiveSession: () => liveSessionOpened++,
+            conversation: conversation);
+
+        Assert.False(vm.IsTranslationReady);
+        Assert.True(vm.IsTranslationChosen);
+        Assert.Equal(OriginalOnlyText, vm.TranslationText);
+        Assert.True(vm.FinishCommand.CanExecute(null));
+        vm.FinishCommand.Execute(null);
+
+        Assert.True(config.General.WelcomeDone);
+        Assert.Equal(1, store.SaveCount);
+        Assert.Same(config, store.LastSaved);
+        Assert.Equal(1, liveSessionOpened);
+        Assert.Equal(CaptionView.OriginalOnly, conversation.View);
+    }
+
+    [Fact]
+    public void FinishCommand_WithOriginalOnlyAndMissingRequirement_RemainsDisabled()
+    {
+        var config = NewConfig();
+        var store = new FakeConfigStore();
+        var requirements = NewRequirements();
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard()) { View = CaptionView.OriginalOnly };
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
+
+        Assert.False(vm.AreRequirementsReady);
+        Assert.True(vm.IsTranslationChosen);
+        Assert.False(vm.FinishCommand.CanExecute(null));
+        vm.FinishCommand.Execute(null);
+
+        Assert.False(config.General.WelcomeDone);
+        Assert.Equal(0, store.SaveCount);
+    }
+
+    [Fact]
+    public void TranslationText_OriginalOnlyTakesPrecedenceOverReadiness()
+    {
+        var config = NewConfig(configured: true);
+        var store = new FakeConfigStore();
+        var requirements = NewRequirements();
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard()) { View = CaptionView.OriginalOnly };
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
+
+        Assert.True(vm.IsTranslationReady);
+        Assert.Equal(OriginalOnlyText, vm.TranslationText);
+
+        conversation.View = CaptionView.Both;
+
+        Assert.Equal(TranslationReadyText, vm.TranslationText);
+    }
+
+    [Fact]
+    public void ViewChange_ToBothWithoutTranslation_DisablesFinishAndNotifies()
+    {
+        var config = NewConfig();
+        var store = new FakeConfigStore();
+        var requirements = NewRequirements();
+        SetReady(requirements, true);
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard()) { View = CaptionView.OriginalOnly };
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
+        var changedProperties = new List<string?>();
+        var finishNotifications = 0;
+        vm.PropertyChanged += (_, args) => changedProperties.Add(args.PropertyName);
+        vm.FinishCommand.CanExecuteChanged += (_, _) => finishNotifications++;
+
+        Assert.True(vm.FinishCommand.CanExecute(null));
+        conversation.View = CaptionView.Both;
+
+        Assert.False(vm.IsTranslationChosen);
+        Assert.False(vm.FinishCommand.CanExecute(null));
+        Assert.Equal(TranslationNotReadyText, vm.TranslationText);
+        Assert.Contains(nameof(WelcomeViewModel.IsTranslationChosen), changedProperties);
+        Assert.Contains(nameof(WelcomeViewModel.TranslationText), changedProperties);
+        Assert.True(finishNotifications > 0);
+    }
+
+    [Theory]
+    [InlineData(CaptionView.OriginalOnly, false, CaptionView.Both)]
+    [InlineData(CaptionView.OriginalOnly, true, CaptionView.OriginalOnly)]
+    [InlineData(CaptionView.TranslationOnly, false, CaptionView.TranslationOnly)]
+    public async Task UseFreeGoogleCommand_SwitchesOriginalOnlyAfterSaveAndLeavesTranslationOnly(
+        CaptionView initialView,
+        bool failSave,
+        CaptionView expectedView)
+    {
+        var config = NewConfig();
+        var store = new FakeConfigStore { FailSave = failSave };
+        var requirements = NewRequirements();
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard()) { View = initialView };
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
+
+        await ExecuteAsync(vm, vm.UseFreeGoogleCommand);
+
+        Assert.Equal(!failSave, vm.IsTranslationReady);
+        Assert.Equal(expectedView, conversation.View);
+        Assert.Equal(failSave ? SaveFailedText : string.Empty, vm.Message);
+    }
+
+    [Fact]
+    public async Task UseFreeGoogleCommand_WhenPreviouslyConfiguredSaveFails_KeepsOriginalOnly()
+    {
+        var config = NewConfig();
+        foreach (WorkerConfiguration worker in config.TranslationWorkers)
+        {
+            worker.Translation.Service = TranslationServiceKind.Google;
+        }
+
+        var store = new FakeConfigStore { FailSave = true };
+        var requirements = NewRequirements();
+        var translations = NewTranslations(config, store);
+        var conversation = new ConversationViewModel(new FakeClipboard()) { View = CaptionView.OriginalOnly };
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
+
+        await ExecuteAsync(vm, vm.UseFreeGoogleCommand);
+
+        Assert.True(vm.IsTranslationReady);
+        Assert.Equal(CaptionView.OriginalOnly, conversation.View);
     }
 
     [Fact]
@@ -144,8 +307,11 @@ public class WelcomeViewModelTests
         var store = new FakeConfigStore { Gate = gate };
         var requirements = NewRequirements();
         var translations = NewTranslations(config, store);
-        var vm = NewViewModel(config, store, requirements, translations);
+        var conversation = new ConversationViewModel(new FakeClipboard());
+        var vm = NewViewModel(config, store, requirements, translations, conversation: conversation);
         var completed = NewSignal();
+        var originalOnlyNotifications = 0;
+        vm.UseOriginalOnlyCommand.CanExecuteChanged += (_, _) => originalOnlyNotifications++;
         PropertyChangedEventHandler handler = (_, args) =>
         {
             if (args.PropertyName == nameof(WelcomeViewModel.IsBusy) && !vm.IsBusy)
@@ -157,9 +323,12 @@ public class WelcomeViewModelTests
         try
         {
             vm.UseFreeGoogleCommand.Execute(null);
+            vm.UseOriginalOnlyCommand.Execute(null);
 
             Assert.True(vm.IsBusy);
             Assert.False(vm.UseFreeGoogleCommand.CanExecute(null));
+            Assert.False(vm.UseOriginalOnlyCommand.CanExecute(null));
+            Assert.Equal(CaptionView.Both, conversation.View);
             Assert.Equal(1, store.SaveCount);
 
             gate.SetResult(true);
@@ -167,6 +336,8 @@ public class WelcomeViewModelTests
 
             Assert.False(vm.IsBusy);
             Assert.True(vm.UseFreeGoogleCommand.CanExecute(null));
+            Assert.True(vm.UseOriginalOnlyCommand.CanExecute(null));
+            Assert.True(originalOnlyNotifications > 0);
         }
         finally
         {
@@ -325,15 +496,20 @@ public class WelcomeViewModelTests
         RequirementsViewModel requirements,
         IReadOnlyList<TranslationSettingsViewModel> translations,
         Action? openSettings = null,
-        Action? openLiveSession = null) =>
-        new(
+        Action? openLiveSession = null,
+        ConversationViewModel? conversation = null)
+    {
+        conversation ??= new ConversationViewModel(new FakeClipboard());
+        return new(
             config,
             store,
             null,
+            conversation,
             requirements,
             translations,
             openSettings ?? (() => { }),
             openLiveSession ?? (() => { }));
+    }
 
     private static TaskCompletionSource<bool> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -45,7 +45,7 @@ public class MainViewModelTests
             saveConfig: saveConfig);
     }
 
-    private static MainViewModel NewViewModelWithWelcome(AppConfig config)
+    private static MainViewModel NewViewModelWithWelcome(AppConfig config, Action? saveConfig = null)
     {
         var discovery = new FakeDiscovery();
         var store = new FakeConfigStore();
@@ -71,14 +71,16 @@ public class MainViewModelTests
             null,
             UnavailableReason,
             action => action(),
-            createWelcome: (languages, openSettings, openLiveSession) => new WelcomeViewModel(
+            createWelcome: (languages, conversation, openSettings, openLiveSession) => new WelcomeViewModel(
                 config,
                 store,
                 languages,
+                conversation,
                 requirements,
                 settings.Translations,
                 openSettings,
-                openLiveSession));
+                openLiveSession),
+            saveConfig: saveConfig);
     }
 
     // ---- the constructor never starts a discovery ----
@@ -221,6 +223,21 @@ public class MainViewModelTests
             vm.NavigationItems.Select(item => item.Id));
         Assert.Equal("live-session", vm.SelectedNavigationItem?.Id);
         Assert.Same(vm.LiveSession, vm.CurrentViewModel);
+    }
+
+    [Fact]
+    public void Welcome_UsesSharedConversationForCaptionViewChoice()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        var saveCount = 0;
+        var vm = NewViewModelWithWelcome(config, () => saveCount++);
+        var welcome = Assert.IsType<WelcomeViewModel>(vm.NavigationItems[^1].ViewModel);
+
+        welcome.UseOriginalOnlyCommand.Execute(null);
+
+        Assert.Equal(CaptionView.OriginalOnly, vm.LiveSession.Conversation.View);
+        Assert.Equal(CaptionView.OriginalOnly, config.CaptionView);
+        Assert.Equal(1, saveCount);
     }
 
     // ---- the live session page ----

@@ -208,10 +208,11 @@ public partial class App : Application
                 session,
                 conversation,
                 readSpeechLanguages),
-            createWelcome: (languages, openSettings, openLiveSession) => new WelcomeViewModel(
+            createWelcome: (languages, conversation, openSettings, openLiveSession) => new WelcomeViewModel(
                 config,
                 configStore,
                 languages,
+                conversation,
                 requirementsViewModel,
                 settingsViewModel!.Translations,
                 openSettings,

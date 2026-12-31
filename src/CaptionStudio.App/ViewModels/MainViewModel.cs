@@ -25,7 +25,7 @@ public sealed class MainViewModel : ViewModelBase
         string unavailableReason,
         Action<Action> post,
         Func<SessionViewModel, ConversationViewModel, LanguagePairViewModel>? createLanguages = null,
-        Func<LanguagePairViewModel?, Action, Action, WelcomeViewModel>? createWelcome = null,
+        Func<LanguagePairViewModel?, ConversationViewModel, Action, Action, WelcomeViewModel>? createWelcome = null,
         Action<string>? openAddress = null,
         Action? saveConfig = null)
     {
@@ -75,7 +75,7 @@ public sealed class MainViewModel : ViewModelBase
 
         if (createWelcome is not null)
         {
-            WelcomeViewModel welcome = createWelcome(languages, openSettings, openLiveSession);
+            WelcomeViewModel welcome = createWelcome(languages, conversation, openSettings, openLiveSession);
             navigationItems.Add(new NavigationItem("get-started", "Get started", welcome));
         }
 

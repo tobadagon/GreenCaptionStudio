@@ -15,7 +15,9 @@ public sealed class WelcomeViewModel : ViewModelBase
     private readonly AppConfig _config;
     private readonly IConfigStore _store;
     private readonly Action _openLiveSession;
+    private readonly ConversationViewModel _conversation;
     private readonly RelayCommand _useFreeGoogleCommand;
+    private readonly RelayCommand _useOriginalOnlyCommand;
     private readonly RelayCommand _finishCommand;
     private bool _isBusy;
     private string _message = string.Empty;
@@ -24,6 +26,7 @@ public sealed class WelcomeViewModel : ViewModelBase
         AppConfig config,
         IConfigStore store,
         LanguagePairViewModel? languages,
+        ConversationViewModel conversation,
         RequirementsViewModel requirements,
         IReadOnlyList<TranslationSettingsViewModel> translations,
         Action openSettings,
@@ -31,6 +34,7 @@ public sealed class WelcomeViewModel : ViewModelBase
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(conversation);
         ArgumentNullException.ThrowIfNull(requirements);
         ArgumentNullException.ThrowIfNull(translations);
         ArgumentNullException.ThrowIfNull(openSettings);
@@ -39,16 +43,20 @@ public sealed class WelcomeViewModel : ViewModelBase
         _config = config;
         _store = store;
         _openLiveSession = openLiveSession;
+        _conversation = conversation;
         Languages = languages;
         Requirements = requirements;
         Translations = translations;
 
         _useFreeGoogleCommand = new RelayCommand(
             () => _ = UseFreeGoogleAsync(), () => !IsBusy);
+        _useOriginalOnlyCommand = new RelayCommand(UseOriginalOnly, () => !IsBusy);
         OpenSettingsCommand = new RelayCommand(openSettings);
         _finishCommand = new RelayCommand(
-            () => _ = FinishAsync(), () => AreRequirementsReady && IsTranslationReady);
+            () => _ = FinishAsync(), () => AreRequirementsReady && IsTranslationChosen);
         SkipCommand = new RelayCommand(openLiveSession);
+
+        conversation.PropertyChanged += OnConversationPropertyChanged;
 
         foreach (RequirementViewModel row in requirements.Items)
         {
@@ -73,9 +81,23 @@ public sealed class WelcomeViewModel : ViewModelBase
     public bool IsTranslationReady =>
         _config.TranslationWorkers.All(worker => worker.Translation.IsConfigured);
 
-    public string TranslationText => IsTranslationReady
-        ? "Translation is set up. You can change it in Settings."
-        : "Choose how the captions are translated.";
+    public bool IsTranslationChosen =>
+        IsTranslationReady || _conversation.View == CaptionView.OriginalOnly;
+
+    public string TranslationText
+    {
+        get
+        {
+            if (_conversation.View == CaptionView.OriginalOnly)
+            {
+                return "Captions only, without translation. You can change this on the captions page.";
+            }
+
+            return IsTranslationReady
+                ? "Translation is set up. You can change it in Settings."
+                : "Choose how the captions are translated.";
+        }
+    }
 
     public bool IsBusy
     {
@@ -85,6 +107,7 @@ public sealed class WelcomeViewModel : ViewModelBase
             if (SetProperty(ref _isBusy, value))
             {
                 _useFreeGoogleCommand.RaiseCanExecuteChanged();
+                _useOriginalOnlyCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -96,6 +119,8 @@ public sealed class WelcomeViewModel : ViewModelBase
     }
 
     public ICommand UseFreeGoogleCommand => _useFreeGoogleCommand;
+
+    public ICommand UseOriginalOnlyCommand => _useOriginalOnlyCommand;
 
     public ICommand OpenSettingsCommand { get; }
 
@@ -110,6 +135,17 @@ public sealed class WelcomeViewModel : ViewModelBase
             && config.TranslationWorkers.Any(worker => !worker.Translation.IsConfigured);
     }
 
+    private void UseOriginalOnly()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        _conversation.View = CaptionView.OriginalOnly;
+        Message = string.Empty;
+    }
+
     private async Task UseFreeGoogleAsync()
     {
         if (IsBusy)
@@ -119,6 +155,7 @@ public sealed class WelcomeViewModel : ViewModelBase
 
         IsBusy = true;
         Message = string.Empty;
+        bool saveFailed = false;
         try
         {
             foreach (TranslationSettingsViewModel translation in Translations)
@@ -127,15 +164,22 @@ public sealed class WelcomeViewModel : ViewModelBase
                 {
                     translation.Service = TranslationServiceKind.GoogleFree;
                     await translation.SaveAsync();
+                    saveFailed |= translation.HasChanges;
                 }
                 catch
                 {
+                    saveFailed = true;
                     // A failed worker must not prevent the remaining workers from being saved.
                 }
             }
         }
         finally
         {
+            if (!saveFailed && IsTranslationReady && _conversation.View == CaptionView.OriginalOnly)
+            {
+                _conversation.View = CaptionView.Both;
+            }
+
             Refresh();
             IsBusy = false;
             Message = IsTranslationReady ? string.Empty : SaveFailedMessage;
@@ -144,7 +188,7 @@ public sealed class WelcomeViewModel : ViewModelBase
 
     private async Task FinishAsync()
     {
-        if (!AreRequirementsReady || !IsTranslationReady)
+        if (!AreRequirementsReady || !IsTranslationChosen)
         {
             return;
         }
@@ -172,10 +216,23 @@ public sealed class WelcomeViewModel : ViewModelBase
 
     private void OnTranslationPropertyChanged(object? sender, PropertyChangedEventArgs args) => Refresh();
 
+    private void OnConversationPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(ConversationViewModel.View))
+        {
+            return;
+        }
+
+        OnPropertyChanged(nameof(IsTranslationChosen));
+        OnPropertyChanged(nameof(TranslationText));
+        _finishCommand.RaiseCanExecuteChanged();
+    }
+
     private void Refresh()
     {
         OnPropertyChanged(nameof(AreRequirementsReady));
         OnPropertyChanged(nameof(IsTranslationReady));
+        OnPropertyChanged(nameof(IsTranslationChosen));
         OnPropertyChanged(nameof(TranslationText));
         _useFreeGoogleCommand.RaiseCanExecuteChanged();
         _finishCommand.RaiseCanExecuteChanged();
