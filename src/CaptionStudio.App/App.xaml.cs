@@ -178,6 +178,21 @@ public partial class App : Application
         // The app only writes to it; it never reads the clipboard back.
         var clipboard = new WindowsClipboardService();
 
+        void SaveConfig()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    configStore.SaveAsync(config).GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    // The in-memory view choice still applies when saving fails.
+                }
+            });
+        }
+
         var viewModel = new MainViewModel(
             config,
             discovery,
@@ -201,7 +216,8 @@ public partial class App : Application
                 settingsViewModel!.Translations,
                 openSettings,
                 openLiveSession),
-            openAddress: programRunner.Open);
+            openAddress: programRunner.Open,
+            saveConfig: SaveConfig);
         void UpdateStartBlocked()
         {
             viewModel.Session.IsStartBlocked = requirementsViewModel.IsInstalling

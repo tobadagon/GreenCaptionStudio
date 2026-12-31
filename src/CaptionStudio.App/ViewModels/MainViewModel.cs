@@ -26,7 +26,8 @@ public sealed class MainViewModel : ViewModelBase
         Action<Action> post,
         Func<SessionViewModel, ConversationViewModel, LanguagePairViewModel>? createLanguages = null,
         Func<LanguagePairViewModel?, Action, Action, WelcomeViewModel>? createWelcome = null,
-        Action<string>? openAddress = null)
+        Action<string>? openAddress = null,
+        Action? saveConfig = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(discovery);
@@ -36,6 +37,24 @@ public sealed class MainViewModel : ViewModelBase
         ArgumentNullException.ThrowIfNull(post);
 
         var conversation = new ConversationViewModel(clipboard);
+        conversation.View = config.CaptionView;
+        conversation.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName != nameof(ConversationViewModel.View))
+            {
+                return;
+            }
+
+            config.CaptionView = conversation.View;
+            try
+            {
+                saveConfig?.Invoke();
+            }
+            catch
+            {
+                // The in-memory choice still applies when saving fails.
+            }
+        };
         Session = new SessionViewModel(conversation, createSession, unavailableReason, post);
 
         LanguagePairViewModel? languages = createLanguages?.Invoke(Session, conversation);

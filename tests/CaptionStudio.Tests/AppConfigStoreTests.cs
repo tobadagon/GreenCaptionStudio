@@ -112,6 +112,34 @@ public sealed class AppConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task SaveThenLoad_RoundTripsCaptionView()
+    {
+        var store = new AppConfigStore(_directory);
+        var config = AppConfig.CreateDefault(_directory);
+        config.CaptionView = CaptionView.OriginalOnly;
+
+        await store.SaveAsync(config);
+
+        var reloaded = new AppConfigStore(_directory).Load();
+        Assert.Equal(CaptionView.OriginalOnly, reloaded.CaptionView);
+    }
+
+    [Fact]
+    public void Load_FileWithoutCaptionView_UsesBoth()
+    {
+        const string older = """
+            {
+              "TranslationWorkers": []
+            }
+            """;
+        File.WriteAllText(ConfigPath, older);
+
+        var config = new AppConfigStore(_directory).Load();
+
+        Assert.Equal(CaptionView.Both, config.CaptionView);
+    }
+
+    [Fact]
     public async Task Load_ReplacesPreviousDefaultPromptAndKeepsCustomPrompt()
     {
         var store = new AppConfigStore(_directory);

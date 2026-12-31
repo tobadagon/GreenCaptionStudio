@@ -174,20 +174,20 @@ public sealed class ConversationViewModel : ViewModelBase
     }
 
     /// <summary>Whether original sentences are shown.</summary>
-    public bool ShowOriginal => EffectiveView != CaptionView.TranslationOnly;
+    public bool ShowOriginal => View != CaptionView.TranslationOnly;
 
     /// <summary>Whether translations are shown and requested from the session.</summary>
-    public bool ShowTranslation => EffectiveView != CaptionView.OriginalOnly;
+    public bool ShowTranslation => View != CaptionView.OriginalOnly;
 
     /// <summary>The text size used for the original sentence display.</summary>
-    public double OriginalTextSize => EffectiveView == CaptionView.OriginalOnly
+    public double OriginalTextSize => View == CaptionView.OriginalOnly
         ? TranslationTextSize
         : TextSize;
 
     /// <summary>Whether both original sentences and translations are shown.</summary>
     public bool IsBothView
     {
-        get => EffectiveView == CaptionView.Both;
+        get => View == CaptionView.Both;
         set
         {
             if (value)
@@ -200,7 +200,7 @@ public sealed class ConversationViewModel : ViewModelBase
     /// <summary>Whether only original sentences are shown.</summary>
     public bool IsOriginalOnlyView
     {
-        get => EffectiveView == CaptionView.OriginalOnly;
+        get => View == CaptionView.OriginalOnly;
         set
         {
             if (value)
@@ -213,7 +213,7 @@ public sealed class ConversationViewModel : ViewModelBase
     /// <summary>Whether only translations are shown.</summary>
     public bool IsTranslationOnlyView
     {
-        get => EffectiveView == CaptionView.TranslationOnly;
+        get => View == CaptionView.TranslationOnly;
         set
         {
             if (value)
@@ -222,13 +222,6 @@ public sealed class ConversationViewModel : ViewModelBase
             }
         }
     }
-
-    private CaptionView EffectiveView => View switch
-    {
-        CaptionView.OriginalOnly => CaptionView.OriginalOnly,
-        CaptionView.TranslationOnly => CaptionView.TranslationOnly,
-        _ => CaptionView.Both,
-    };
 
     /// <summary>
     /// True while the view follows new text (keeps the newest sentence in

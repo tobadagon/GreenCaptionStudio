@@ -18,6 +18,9 @@ public sealed class AppConfig
     /// <summary>General application settings.</summary>
     public GeneralSettings General { get; set; } = new();
 
+    /// <summary>The conversation view restored when the application starts.</summary>
+    public CaptionView CaptionView { get; set; } = CaptionView.Both;
+
     /// <summary>Language heard on this computer.</summary>
     public string FirstLanguage { get; set; } = "en-US";
 

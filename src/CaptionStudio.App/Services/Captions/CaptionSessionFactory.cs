@@ -17,6 +17,9 @@ public sealed class CaptionSessionFactory
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(250);
 
+    private const string UnavailableTranslationMessage =
+        "Set up the translation in Settings, then press Stop and Start.";
+
     private readonly AppConfig _config;
     private readonly ISecretStore _secrets;
     private readonly IEnvironmentDiscovery _discovery;
@@ -104,11 +107,12 @@ public sealed class CaptionSessionFactory
 
         // Validate in display order. Besides producing the first useful error,
         // this avoids reading a later worker's key after an earlier failure.
-        string? englishGoogleKey = ValidateWorker(englishWorker);
-        string? spanishGoogleKey = ValidateWorker(spanishWorker);
+        bool originalOnly = _config.CaptionView == CaptionView.OriginalOnly;
+        WorkerValidation englishValidation = ValidateWorker(englishWorker, originalOnly);
+        WorkerValidation spanishValidation = ValidateWorker(spanishWorker, originalOnly);
 
-        ITranslationProvider englishProvider = CreateProvider(englishWorker, englishGoogleKey);
-        ITranslationProvider spanishProvider = CreateProvider(spanishWorker, spanishGoogleKey);
+        ITranslationProvider englishProvider = CreateProvider(englishWorker, englishValidation);
+        ITranslationProvider spanishProvider = CreateProvider(spanishWorker, spanishValidation);
 
         var englishLauncher = new WorkerLauncher(
             _starter,
@@ -187,30 +191,45 @@ public sealed class CaptionSessionFactory
     private WorkerConfiguration Worker(TranslationDirection direction) =>
         _config.TranslationWorkers.First(worker => worker.Direction == direction);
 
-    private string? ValidateWorker(WorkerConfiguration worker)
+    private WorkerValidation ValidateWorker(WorkerConfiguration worker, bool allowUnavailable)
     {
         TranslationSettings settings = worker.Translation;
         if (!settings.IsConfigured || settings.Validate().Count > 0)
         {
+            if (allowUnavailable)
+            {
+                return new(false, null);
+            }
+
             throw TranslationProblem(worker);
         }
 
         if (settings.Service != TranslationServiceKind.Google)
         {
-            return null;
+            return new(true, null);
         }
 
         string? key = _secrets.Get("google-" + worker.Id);
         if (string.IsNullOrWhiteSpace(key))
         {
+            if (allowUnavailable)
+            {
+                return new(false, null);
+            }
+
             throw TranslationProblem(worker);
         }
 
-        return key;
+        return new(true, key);
     }
 
-    private ITranslationProvider CreateProvider(WorkerConfiguration worker, string? googleKey)
+    private ITranslationProvider CreateProvider(WorkerConfiguration worker, WorkerValidation validation)
     {
+        if (!validation.IsAvailable)
+        {
+            return new UnavailableTranslationProvider(UnavailableTranslationMessage);
+        }
+
         TranslationSettings settings = worker.Translation;
         TimeSpan timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
 
@@ -218,7 +237,7 @@ public sealed class CaptionSessionFactory
         {
             TranslationServiceKind.Google => _createGoogleProvider(new GoogleProviderOptions
             {
-                ApiKey = googleKey!,
+                ApiKey = validation.GoogleKey!,
                 Timeout = timeout,
             }),
             TranslationServiceKind.GoogleFree => _createGoogleFreeProvider(timeout),
@@ -245,4 +264,6 @@ public sealed class CaptionSessionFactory
         };
         return new($"Set up the translation for {source.ShortName} → {target.ShortName} in Settings first.");
     }
+
+    private sealed record WorkerValidation(bool IsAvailable, string? GoogleKey);
 }

@@ -381,6 +381,116 @@ public class CaptionSessionFactoryTests
         Assert.Empty(fixture.Secrets.GetNames);
     }
 
+    [Fact]
+    public void Create_OriginalOnlyWithoutTranslationSetup_UsesUnavailableProviders()
+    {
+        AppConfig config = InvalidConfig();
+        config.CaptionView = CaptionView.OriginalOnly;
+        var fixture = new FactoryFixture(config);
+
+        CaptionSession session = Assert.IsType<CaptionSession>(fixture.Factory.Create());
+
+        Assert.Empty(fixture.Providers.Created);
+        TranslationPipeline english = Field<TranslationPipeline>(session, "_englishToSpanish");
+        TranslationPipeline spanish = Field<TranslationPipeline>(session, "_spanishToEnglish");
+        Assert.IsType<UnavailableTranslationProvider>(Field<ITranslationProvider>(english, "_provider"));
+        Assert.IsType<UnavailableTranslationProvider>(Field<ITranslationProvider>(spanish, "_provider"));
+    }
+
+    [Fact]
+    public void Create_OriginalOnlyWithOneConfiguredWorker_UsesItsRealProvider()
+    {
+        AppConfig config = ValidConfig();
+        config.CaptionView = CaptionView.OriginalOnly;
+        config.TranslationWorkers[1].Translation.Model = string.Empty;
+        var fixture = new FactoryFixture(config);
+        fixture.Secrets.Values["translation-en-es"] = "english-key";
+
+        CaptionSession session = Assert.IsType<CaptionSession>(fixture.Factory.Create());
+
+        Assert.Single(fixture.Providers.Created);
+        TranslationPipeline english = Field<TranslationPipeline>(session, "_englishToSpanish");
+        TranslationPipeline spanish = Field<TranslationPipeline>(session, "_spanishToEnglish");
+        Assert.Same(
+            fixture.Providers.Created[0],
+            Field<ITranslationProvider>(english, "_provider"));
+        Assert.IsType<UnavailableTranslationProvider>(Field<ITranslationProvider>(spanish, "_provider"));
+    }
+
+    [Fact]
+    public void Create_OriginalOnlyWithMissingGoogleKey_UsesUnavailableProviders()
+    {
+        AppConfig config = ValidConfig(
+            TranslationServiceKind.Google,
+            TranslationServiceKind.Google);
+        config.CaptionView = CaptionView.OriginalOnly;
+        var fixture = new FactoryFixture(config);
+
+        CaptionSession session = Assert.IsType<CaptionSession>(fixture.Factory.Create());
+
+        Assert.Empty(fixture.Providers.Created);
+        TranslationPipeline english = Field<TranslationPipeline>(session, "_englishToSpanish");
+        TranslationPipeline spanish = Field<TranslationPipeline>(session, "_spanishToEnglish");
+        Assert.IsType<UnavailableTranslationProvider>(Field<ITranslationProvider>(english, "_provider"));
+        Assert.IsType<UnavailableTranslationProvider>(Field<ITranslationProvider>(spanish, "_provider"));
+        Assert.Equal(["google-en-es", "google-es-en"], fixture.Secrets.GetNames);
+    }
+
+    [Theory]
+    [InlineData(CaptionView.Both)]
+    [InlineData(CaptionView.TranslationOnly)]
+    public void Create_ViewsRequiringTranslation_StillThrow(CaptionView view)
+    {
+        AppConfig config = InvalidConfig();
+        config.CaptionView = view;
+        var fixture = new FactoryFixture(config);
+
+        AssertProblem(
+            fixture,
+            "Set up the translation for English → Spanish in Settings first.");
+    }
+
+    [Fact]
+    public void Create_OriginalOnlyWithMissingSandbox_StillThrows()
+    {
+        AppConfig config = InvalidConfig();
+        config.CaptionView = CaptionView.OriginalOnly;
+        config.TranslationWorkers[1].SandboxName = null;
+        var fixture = new FactoryFixture(config);
+
+        AssertProblem(fixture, "Choose a sandbox in Settings first.");
+    }
+
+    [Fact]
+    public void Create_OriginalOnlyWithEqualLanguages_StillThrows()
+    {
+        AppConfig config = ValidConfig();
+        config.CaptionView = CaptionView.OriginalOnly;
+        config.SecondLanguage = config.FirstLanguage;
+        var fixture = new FactoryFixture(config);
+
+        AssertProblem(fixture, "Choose two different languages first.");
+    }
+
+    [Fact]
+    public async Task UnavailableTranslationProvider_ReturnsMessageAndHonoursCancellation()
+    {
+        const string message = "Set up the translation in Settings, then press Stop and Start.";
+        var provider = new UnavailableTranslationProvider(message);
+        var request = new TranslationRequest("Hello", "English", "Spanish", []);
+
+        TranslationResult result = await provider.TranslateAsync(request);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.Equal(message, result.Error);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => provider.TranslateAsync(request, cts.Token));
+        Assert.False(typeof(IPreloadableProvider).IsAssignableFrom(provider.GetType()));
+    }
+
     private static void AssertProblem(FactoryFixture fixture, string expected)
     {
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(

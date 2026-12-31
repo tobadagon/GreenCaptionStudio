@@ -20,9 +20,11 @@ public class MainViewModelTests
     private static MainViewModel NewViewModel(
         IEnvironmentDiscovery discovery,
         Func<ICaptionSession>? createSession = null,
-        Action<string>? openAddress = null)
+        Action<string>? openAddress = null,
+        AppConfig? config = null,
+        Action? saveConfig = null)
     {
-        var config = AppConfig.CreateDefault(@"X:\data");
+        config ??= AppConfig.CreateDefault(@"X:\data");
         var settings = new SettingsViewModel(
             config,
             new FakeConfigStore(),
@@ -39,7 +41,8 @@ public class MainViewModelTests
             createSession,
             createSession is null ? UnavailableReason : string.Empty,
             action => action(),
-            openAddress: openAddress);
+            openAddress: openAddress,
+            saveConfig: saveConfig);
     }
 
     private static MainViewModel NewViewModelWithWelcome(AppConfig config)
@@ -243,6 +246,71 @@ public class MainViewModelTests
         Assert.Equal(string.Empty, conversation.PendingText);
         Assert.False(conversation.HasContent);
         Assert.True(conversation.IsFollowing);
+    }
+
+    [Fact]
+    public void Constructor_WithSavedOriginalOnly_RestoresViewWithoutSaving()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        config.CaptionView = CaptionView.OriginalOnly;
+        int saveCount = 0;
+
+        var vm = NewViewModel(
+            new FakeDiscovery(),
+            config: config,
+            saveConfig: () => saveCount++);
+
+        Assert.Equal(CaptionView.OriginalOnly, vm.LiveSession.Conversation.View);
+        Assert.Equal(0, saveCount);
+    }
+
+    [Fact]
+    public void ViewChange_UpdatesConfigBeforeSavingOnce()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        CaptionView? viewAtSave = null;
+        int saveCount = 0;
+        var vm = NewViewModel(
+            new FakeDiscovery(),
+            config: config,
+            saveConfig: () =>
+            {
+                saveCount++;
+                viewAtSave = config.CaptionView;
+            });
+
+        vm.LiveSession.Conversation.View = CaptionView.OriginalOnly;
+
+        Assert.Equal(CaptionView.OriginalOnly, config.CaptionView);
+        Assert.Equal(CaptionView.OriginalOnly, viewAtSave);
+        Assert.Equal(1, saveCount);
+    }
+
+    [Fact]
+    public void ViewChange_WithThrowingSave_KeepsTheChoice()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        var vm = NewViewModel(
+            new FakeDiscovery(),
+            config: config,
+            saveConfig: () => throw new InvalidOperationException("Save failed."));
+
+        vm.LiveSession.Conversation.View = CaptionView.TranslationOnly;
+
+        Assert.Equal(CaptionView.TranslationOnly, vm.LiveSession.Conversation.View);
+        Assert.Equal(CaptionView.TranslationOnly, config.CaptionView);
+    }
+
+    [Fact]
+    public void ViewChange_WithoutSaveCallback_AppliesTheChoice()
+    {
+        var config = AppConfig.CreateDefault(@"X:\data");
+        var vm = NewViewModel(new FakeDiscovery(), config: config);
+
+        vm.LiveSession.Conversation.View = CaptionView.OriginalOnly;
+
+        Assert.Equal(CaptionView.OriginalOnly, vm.LiveSession.Conversation.View);
+        Assert.Equal(CaptionView.OriginalOnly, config.CaptionView);
     }
 
     [Fact]
