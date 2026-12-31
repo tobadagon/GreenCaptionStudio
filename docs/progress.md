@@ -25,17 +25,19 @@ Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
   without a translation service. The choice is saved (`47003d8`, `894b82e` and
   the commit after it).
 
-All 1,234 non-RealSystem tests pass.
+- The Get started page offers captions without translation, and the README
+  explains the three views (`e74701d` and the two commits after it). The pages
+  were checked as pictures drawn from the real views.
+
+All 1,244 non-RealSystem tests pass.
 
 ## Next
-- View choice, step 3: offer captions without translation on the Get started
-  page, and explain the three views in the README.
-- Look at the new buttons on screen; only their behaviour has been tested.
-- Build test copy 5. Test copy 4 (`8704fa5`) does not have the view choice.
+- Test copy 5 with a real call: switch views while captions run, and start
+  Original only without a translation service.
 - Long speech without a full stop or pause is never split, and every preview
   sends all of it again. Reproduce first, then limit the length.
 - Tip next to the language choice: pick the variant that fits the accent.
-- Compare GPU use on the desktop with the fourth test copy.
+- Compare GPU use on the desktop with test copy 5.
 
 ## Open questions
 - The first test on the desktop peaked at 79% GPU, against 10% for
