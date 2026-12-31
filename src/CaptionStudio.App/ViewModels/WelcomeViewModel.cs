@@ -90,7 +90,7 @@ public sealed class WelcomeViewModel : ViewModelBase
         {
             if (_conversation.View == CaptionView.OriginalOnly)
             {
-                return "Captions only, without translation. You can change this on the captions page.";
+                return "Captions without translation. You can change this on the captions page.";
             }
 
             return IsTranslationReady

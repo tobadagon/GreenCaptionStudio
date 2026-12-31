@@ -14,7 +14,7 @@ public class WelcomeViewModelTests
 {
     private const string TranslationReadyText = "Translation is set up. You can change it in Settings.";
     private const string TranslationNotReadyText = "Choose how the captions are translated.";
-    private const string OriginalOnlyText = "Captions only, without translation. You can change this on the captions page.";
+    private const string OriginalOnlyText = "Captions without translation. You can change this on the captions page.";
     private const string SaveFailedText = "The settings could not be saved.";
 
     [Fact]
