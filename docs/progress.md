@@ -29,15 +29,21 @@ Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
   explains the three views (`e74701d` and the two commits after it). The pages
   were checked as pictures drawn from the real views.
 
-All 1,244 non-RealSystem tests pass.
+- Speech without a full stop or pause is cut into parts once more than 40 words
+  are pending (`f1b034c`): at a sentence end or comma if there is one, and
+  never in the newest 8 words. In a simulated two-minute monologue the first
+  text is finished after 13 s instead of 121 s, preview text drops from 113,622
+  to 14,587 characters, and words that scroll off the screen are no longer lost.
+
+All 1,257 non-RealSystem tests pass.
 
 ## Next
-- Test copy 5 with a real call: switch views while captions run, and start
+- Test copy 6 with a real call: switch views while captions run, and start
   Original only without a translation service.
-- Long speech without a full stop or pause is never split, and every preview
-  sends all of it again. Reproduce first, then limit the length.
+- The limit counts words between spaces, so Chinese and Japanese text without
+  spaces is still not split. Check how Live Captions writes it first.
 - Tip next to the language choice: pick the variant that fits the accent.
-- Compare GPU use on the desktop with test copy 5.
+- Compare GPU use on the desktop with test copy 6.
 
 ## Open questions
 - The first test on the desktop peaked at 79% GPU, against 10% for
