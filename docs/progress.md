@@ -1,6 +1,6 @@
 # Progress
 
-Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
+Version 0.3.4, made on the branch `local-model-trial` from version 0.3.3.
 
 ## Done
 - Service addresses keep their query string (`3f4b6b9`).
@@ -38,8 +38,9 @@ Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
 All 1,257 non-RealSystem tests pass.
 
 ## Next
-- Test copy 6 with a real call: switch views while captions run, and start
-  Original only without a translation service.
+- Release 0.3.4: build the setup file with `src/Installer/build.ps1` (needs Inno
+  Setup 7) and publish it on GitHub. Test copy 6 worked with real captions on
+  the laptop.
 - The limit counts words between spaces, so Chinese and Japanese text without
   spaces is still not split. Check how Live Captions writes it first.
 - Tip next to the language choice: pick the variant that fits the accent.
@@ -52,4 +53,3 @@ All 1,257 non-RealSystem tests pass.
   model kept thinking. Needed from the desktop: the service selected in
   LiveCaptionsTranslator, which copy was tested, `ollama --version` and
   `ollama ps`.
-- Merge this branch and release 0.3.4?
