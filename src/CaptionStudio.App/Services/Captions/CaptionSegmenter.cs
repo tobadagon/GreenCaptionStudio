@@ -16,6 +16,9 @@ namespace CaptionStudio.App.Services.Captions;
 /// anywhere), completes the pending text up to a boundary that stayed stable
 /// long enough (or all of it once it went idle), and delivers each completed
 /// word exactly once, never again even when the engine revises it later.
+/// Pending text that grows beyond the configured word limit is cut into parts
+/// instead, preferring sentence and clause boundaries and holding back the
+/// newest words that the engine may still revise.
 ///
 /// This is pure logic: no timers, no threads, no UI, no files, no processes.
 /// The caller decides when to call <see cref="Process"/> (when a snapshot
@@ -37,11 +40,18 @@ public sealed class CaptionSegmenter
     // alignment with a new snapshot, so a huge pending text stays cheap.
     private const int MaxPendingAlignForms = 200;
 
+    // A recent sentence end gives the normal boundary rule a little extra
+    // time to finish before the length rule cuts around it.
+    private const int SentenceEndWaitMarginWords = 10;
+
     private readonly string _workerId;
     private readonly TimeSpan _stableTime;
     private readonly TimeSpan _idleTime;
     private readonly int _minWordsAfter;
     private readonly int _alignmentWords;
+    private readonly int _maxPendingWords;
+    private readonly int _cutHoldBackWords;
+    private readonly int _minCutWords;
 
     // The comparison forms of the last completed words, used to align a new
     // snapshot against and to find where the new text begins.
@@ -71,6 +81,9 @@ public sealed class CaptionSegmenter
         _idleTime = options2.IdleTime < TimeSpan.Zero ? TimeSpan.Zero : options2.IdleTime;
         _minWordsAfter = options2.MinWordsAfter < 0 ? 0 : options2.MinWordsAfter;
         _alignmentWords = options2.AlignmentWords < 0 ? 0 : options2.AlignmentWords;
+        _maxPendingWords = options2.MaxPendingWords;
+        _cutHoldBackWords = Math.Max(0, options2.CutHoldBackWords);
+        _minCutWords = Math.Max(1, options2.MinCutWords);
     }
 
     /// <summary>
@@ -448,8 +461,9 @@ public sealed class CaptionSegmenter
     }
 
     /// <summary>
-    /// Completes the pending text if a boundary matured or the text went idle.
-    /// Returns the completed segments (possibly none) and the remaining pending text.
+    /// Completes the pending text if a boundary matured, a length cut is due,
+    /// or the text went idle. Returns the completed segments (possibly none)
+    /// and the remaining pending text.
     /// </summary>
     private SegmenterUpdate CompleteStep(DateTime now)
     {
@@ -465,13 +479,106 @@ public sealed class CaptionSegmenter
             return CompleteWords(maturedBoundary.Value, now);
         }
 
-        // No matured boundary: check the idle rule.
+        // No matured boundary: cut an overlong pending text before applying
+        // the idle rule. CompleteStep performs at most one completion.
+        int? lengthCut = FindLengthCut();
+        if (lengthCut.HasValue)
+        {
+            return CompleteWords(lengthCut.Value, now);
+        }
+
+        // No matured boundary or length cut: check the idle rule.
         if (_pendingSinceUtc.HasValue && now - _pendingSinceUtc.Value >= _idleTime)
         {
             return CompleteWords(_pending.Count, now);
         }
 
         return new SegmenterUpdate([], _pendingText);
+    }
+
+    /// <summary>
+    /// Finds a cut for pending text that has grown beyond MaxPendingWords.
+    /// Returns the number of words to complete, or null when no cut is due.
+    /// </summary>
+    private int? FindLengthCut()
+    {
+        int count = _pending.Count;
+        if (_maxPendingWords <= 0 || count <= _maxPendingWords)
+        {
+            return null;
+        }
+
+        int limit = Math.Min(count - _cutHoldBackWords, _maxPendingWords + SentenceEndWaitMarginWords);
+        if (limit < 1)
+        {
+            return null;
+        }
+
+        // If the newest words contain a sentence end and the text is only a
+        // little over the limit, let the ordinary boundary rule finish it.
+        // Once the text is farther over the limit, a held-back sentence end
+        // must not prevent the length cut indefinitely.
+        if (count - _maxPendingWords <= SentenceEndWaitMarginWords)
+        {
+            int firstHeldBack = Math.Max(0, count - _cutHoldBackWords);
+            for (int i = firstHeldBack; i < count; i++)
+            {
+                if (EndsSentence(_pending[i].Word))
+                {
+                    return null;
+                }
+            }
+        }
+
+        // Prefer the rightmost sentence or line-break boundary in the
+        // permitted range. MinCutWords applies to punctuation cuts; the
+        // fallback can be shorter when the hold-back leaves fewer words.
+        for (int p = limit; p >= _minCutWords; p--)
+        {
+            int i = p - 1;
+            if (EndsSentence(_pending[i].Word)
+                || (i + 1 < _pending.Count && _pending[i + 1].LineBreakBefore))
+            {
+                return p;
+            }
+        }
+
+        // Then prefer the rightmost clause punctuation, ignoring closing
+        // quotes and brackets that follow the punctuation.
+        for (int p = limit; p >= _minCutWords; p--)
+        {
+            if (EndsClausePunctuation(_pending[p - 1].Word))
+            {
+                return p;
+            }
+        }
+
+        return limit;
+    }
+
+    /// <summary>
+    /// Checks whether a word ends in a comma, semicolon or colon, including
+    /// the punctuation characters used by Spanish and Chinese text.
+    /// </summary>
+    private static bool EndsClausePunctuation(string word)
+    {
+        if (string.IsNullOrEmpty(word))
+        {
+            return false;
+        }
+
+        int end = word.Length;
+        while (end > 0 && ClosingCharacters.Contains(word[end - 1]))
+        {
+            end--;
+        }
+
+        if (end == 0)
+        {
+            return false;
+        }
+
+        return word[end - 1] is ',' or ';' or ':' or '،' or '、' or '，' or '；' or '：';
     }
 
     /// <summary>

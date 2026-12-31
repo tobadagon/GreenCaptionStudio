@@ -29,6 +29,25 @@ public sealed record SegmenterOptions
     public int MinWordsAfter { get; init; } = 3;
 
     /// <summary>
+    /// The maximum number of words that may remain pending. When more than
+    /// this many words are pending, a part is cut off. Zero or less turns the
+    /// limit off. Default 40.
+    /// </summary>
+    public int MaxPendingWords { get; init; } = 40;
+
+    /// <summary>
+    /// The newest words that a length cut never takes, because the engine
+    /// still revises them. Negative counts as 0. Default 8.
+    /// </summary>
+    public int CutHoldBackWords { get; init; } = 8;
+
+    /// <summary>
+    /// The shortest part cut at a punctuation mark. Less than 1 counts as 1.
+    /// Default 12.
+    /// </summary>
+    public int MinCutWords { get; init; } = 12;
+
+    /// <summary>
     /// How many of the last completed words are kept to align new snapshots
     /// against, so the segmenter can tell which words are new even when old
     /// text was revised or scrolled off. Default 12.

@@ -24,6 +24,12 @@ public class CaptionSegmenterTests
     private static List<string> WordsOf(IEnumerable<CaptionSegment> segments) =>
         segments.SelectMany(s => s.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToList();
 
+    private static string[] SplitWords(string text) =>
+        text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+    private static string[] DistinctWords(int count) =>
+        Enumerable.Range(0, count).Select(i => $"word{i}").ToArray();
+
     private static void TickUntil(DateTime end, double stepSeconds, CaptionSegmenter segmenter,
         List<CaptionSegment> completed)
     {
@@ -533,7 +539,7 @@ public class CaptionSegmenterTests
     [Fact]
     public void HugeSnapshot_ProcessedTwice_NoException_NoDuplicates()
     {
-        var segmenter = new CaptionSegmenter(WorkerId);
+        var segmenter = new CaptionSegmenter(WorkerId, new SegmenterOptions { MaxPendingWords = 0 });
 
         // A 5000-word snapshot.
         var words = new string[5000];
@@ -799,5 +805,244 @@ public class CaptionSegmenterTests
 
         // The dropped words were never delivered.
         Assert.Equal(["more", "words"], WordsOf(done.Completed));
+    }
+
+    [Fact]
+    public void LongGrowingText_IsCutWithoutLosingOrRepeatingWords()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        var completed = new List<CaptionSegment>();
+        var words = new List<string>();
+
+        for (int i = 0; i < 120; i++)
+        {
+            words.Add($"word{i}");
+            SegmenterUpdate update = segmenter.Process(Snap(i * 0.01, string.Join(" ", words)));
+            completed.AddRange(update.Completed);
+
+            Assert.All(update.Completed, segment => Assert.True(SplitWords(segment.Text).Length <= 40));
+            Assert.True(SplitWords(update.PendingText).Length <= 40);
+        }
+
+        completed.AddRange(segmenter.Tick(At(3.0)).Completed);
+
+        Assert.All(completed, segment => Assert.True(SplitWords(segment.Text).Length <= 40));
+        Assert.Equal(words, WordsOf(completed));
+    }
+
+    [Fact]
+    public void LongGrowingTextWithOnlyLastSixtyWordsVisible_DoesNotLoseWords()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        var completed = new List<CaptionSegment>();
+        var words = new List<string>();
+
+        for (int i = 0; i < 120; i++)
+        {
+            words.Add($"word{i}");
+            string visible = string.Join(" ", words.Skip(Math.Max(0, words.Count - 60)));
+            SegmenterUpdate update = segmenter.Process(Snap(i * 0.01, visible));
+            completed.AddRange(update.Completed);
+
+            Assert.All(update.Completed, segment => Assert.True(SplitWords(segment.Text).Length <= 40));
+            Assert.True(SplitWords(update.PendingText).Length <= 40);
+        }
+
+        completed.AddRange(segmenter.Tick(At(3.0)).Completed);
+
+        Assert.Equal(words, WordsOf(completed));
+    }
+
+    [Fact]
+    public void LengthCut_UsesLastPermittedComma_AndIgnoresEarlyAndHeldBackCommas()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        string[] words = DistinctWords(50);
+        words[9] = "word9,";   // Before MinCutWords.
+        words[24] = "word24,"; // An earlier permitted comma.
+        words[29] = "word29,"; // The last permitted comma.
+        words[44] = "word44,"; // Inside the eight held-back words.
+
+        SegmenterUpdate update = segmenter.Process(Snap(0.0, string.Join(" ", words)));
+
+        Assert.Equal(string.Join(" ", words.Take(30)), Assert.Single(update.Completed).Text);
+        Assert.Equal(20, SplitWords(update.PendingText).Length);
+    }
+
+    [Fact]
+    public void LengthCut_PrefersUnmaturedSentenceEndOverLaterComma()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        string[] words = DistinctWords(45);
+        words[19] = "word19.";
+        words[29] = "word29,";
+
+        SegmenterUpdate update = segmenter.Process(Snap(0.0, string.Join(" ", words)));
+
+        Assert.Equal(string.Join(" ", words.Take(20)), Assert.Single(update.Completed).Text);
+        Assert.Equal(25, SplitWords(update.PendingText).Length);
+    }
+
+    [Fact]
+    public void LengthCut_WaitsForHeldBackSentenceEndOnlyNearTheLimit()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        var words = DistinctWords(41).ToList();
+        words[37] = "word37."; // In the newest eight words at 41 words.
+
+        SegmenterUpdate waiting = segmenter.Process(Snap(0.0, string.Join(" ", words)));
+        Assert.Empty(waiting.Completed);
+        Assert.Equal(41, SplitWords(waiting.PendingText).Length);
+
+        for (int i = 41; i < 51; i++)
+        {
+            words.Add($"word{i}");
+        }
+
+        SegmenterUpdate cut = segmenter.Process(Snap(0.1, string.Join(" ", words)));
+        Assert.Equal(string.Join(" ", words.Take(38)), Assert.Single(cut.Completed).Text);
+        Assert.Equal(13, SplitWords(cut.PendingText).Length);
+    }
+
+    [Fact]
+    public void LengthCut_HeldBackSentenceEndWaitsOnlyInsideMargin()
+    {
+        var waitingSegmenter = new CaptionSegmenter(WorkerId);
+        string[] waitingWords = DistinctWords(50);
+        waitingWords[46] = "word46.";
+
+        SegmenterUpdate waiting = waitingSegmenter.Process(Snap(0.0, string.Join(" ", waitingWords)));
+
+        Assert.Empty(waiting.Completed);
+        Assert.Equal(string.Join(" ", waitingWords), waiting.PendingText);
+
+        var cuttingSegmenter = new CaptionSegmenter(WorkerId);
+        string[] cuttingWords = DistinctWords(51);
+        cuttingWords[47] = "word47.";
+
+        SegmenterUpdate cutting = cuttingSegmenter.Process(Snap(0.0, string.Join(" ", cuttingWords)));
+
+        Assert.Equal(string.Join(" ", cuttingWords.Take(43)), Assert.Single(cutting.Completed).Text);
+        Assert.Equal(string.Join(" ", cuttingWords.Skip(43)), cutting.PendingText);
+        Assert.Equal(8, SplitWords(cutting.PendingText).Length);
+    }
+
+    [Fact]
+    public void LengthCut_ExactlyAtLimitDoesNotCut_ButNextWordCutsAtHoldBackLimit()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        string[] words = DistinctWords(41);
+
+        SegmenterUpdate at40 = segmenter.Process(Snap(0.0, string.Join(" ", words.Take(40))));
+        Assert.Empty(at40.Completed);
+        Assert.Equal(40, SplitWords(at40.PendingText).Length);
+
+        SegmenterUpdate at41 = segmenter.Process(Snap(0.1, string.Join(" ", words)));
+        Assert.Equal(33, SplitWords(Assert.Single(at41.Completed).Text).Length);
+        Assert.Equal(8, SplitWords(at41.PendingText).Length);
+    }
+
+    [Fact]
+    public void LengthCut_DisabledWithZeroLimit()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId, new SegmenterOptions { MaxPendingWords = 0 });
+        string text = string.Join(" ", DistinctWords(100));
+
+        SegmenterUpdate update = segmenter.Process(Snap(0.0, text));
+
+        Assert.Empty(update.Completed);
+        Assert.Equal(100, SplitWords(update.PendingText).Length);
+    }
+
+    [Fact]
+    public void RevisionAfterLengthCut_DoesNotRepeatDeliveredWord()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        string[] original = DistinctWords(42);
+        SegmenterUpdate first = segmenter.Process(Snap(0.0, string.Join(" ", original.Take(41))));
+        var completed = first.Completed.ToList();
+
+        string[] revised = original.ToArray();
+        revised[0] = "revised";
+        SegmenterUpdate revision = segmenter.Process(Snap(0.1, string.Join(" ", revised)));
+        completed.AddRange(revision.Completed);
+        completed.AddRange(segmenter.Tick(At(2.0)).Completed);
+
+        Assert.DoesNotContain("revised", completed.SelectMany(segment => SplitWords(segment.Text)));
+        Assert.Equal(original, WordsOf(completed));
+    }
+
+    [Fact]
+    public void Tick_AlsoCutsLongPendingTextOnePartPerStep()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        string[] words = DistinctWords(100);
+        words[19] = "word19,";
+
+        SegmenterUpdate first = segmenter.Process(Snap(0.0, string.Join(" ", words)));
+        Assert.Equal(20, SplitWords(Assert.Single(first.Completed).Text).Length);
+
+        SegmenterUpdate second = segmenter.Tick(At(0.1));
+        Assert.Equal(50, SplitWords(Assert.Single(second.Completed).Text).Length);
+
+        SegmenterUpdate third = segmenter.Tick(At(0.2));
+        Assert.Empty(third.Completed);
+        Assert.Equal(30, SplitWords(third.PendingText).Length);
+
+        SegmenterUpdate rest = segmenter.Tick(At(1.6));
+        Assert.Equal(30, SplitWords(Assert.Single(rest.Completed).Text).Length);
+        Assert.Equal(words, WordsOf(first.Completed.Concat(second.Completed).Concat(rest.Completed)));
+    }
+
+    [Fact]
+    public void LongSnapshot_TicksCutAtMostFiftyWordsPerPart()
+    {
+        var segmenter = new CaptionSegmenter(WorkerId);
+        string[] words = DistinctWords(300);
+        var completed = new List<CaptionSegment>();
+
+        SegmenterUpdate update = segmenter.Process(Snap(0.0, string.Join(" ", words)));
+        completed.AddRange(update.Completed);
+        Assert.True(SplitWords(Assert.Single(update.Completed).Text).Length <= 50);
+
+        for (int tick = 1; tick <= 5; tick++)
+        {
+            update = segmenter.Tick(At(tick * 0.1));
+            completed.AddRange(update.Completed);
+            Assert.True(SplitWords(Assert.Single(update.Completed).Text).Length <= 50);
+        }
+
+        Assert.Equal(8, SplitWords(update.PendingText).Length);
+        completed.AddRange(segmenter.Tick(At(2.0)).Completed);
+
+        Assert.All(completed, segment => Assert.True(SplitWords(segment.Text).Length <= 50));
+        Assert.Equal(words, WordsOf(completed));
+    }
+
+    [Fact]
+    public void SmallMaxPendingWords_CapsPartsAtMaxPlusMargin()
+    {
+        var segmenter = new CaptionSegmenter(
+            WorkerId,
+            new SegmenterOptions { MaxPendingWords = 10 });
+        string[] words = DistinctWords(100);
+        var completed = new List<CaptionSegment>();
+
+        SegmenterUpdate update = segmenter.Process(Snap(0.0, string.Join(" ", words)));
+        completed.AddRange(update.Completed);
+        Assert.Equal(20, SplitWords(Assert.Single(update.Completed).Text).Length);
+
+        for (int tick = 1; tick <= 4; tick++)
+        {
+            update = segmenter.Tick(At(tick * 0.1));
+            completed.AddRange(update.Completed);
+            Assert.True(SplitWords(Assert.Single(update.Completed).Text).Length <= 20);
+        }
+
+        Assert.Equal(8, SplitWords(update.PendingText).Length);
+        completed.AddRange(segmenter.Tick(At(2.0)).Completed);
+
+        Assert.All(completed, segment => Assert.True(SplitWords(segment.Text).Length <= 20));
+        Assert.Equal(words, WordsOf(completed));
     }
 }

@@ -635,4 +635,42 @@ public class ConversationTrackerTests
         var sentence = Assert.Single(update.Accepted);
         Assert.Equal(chosen, sentence.Language);
     }
+
+    [Fact]
+    public void LongEnglishWithoutPunctuation_AllPartsAreAcceptedAsEnglish()
+    {
+        var tracker = new ConversationTracker();
+        tracker.Start(At(0));
+        string[] words = LanguageWords.English
+            .OrderBy(word => word, StringComparer.Ordinal)
+            .Take(120)
+            .ToArray();
+        Assert.Equal(120, words.Length);
+
+        var accepted = new List<AcceptedSentence>();
+        var spoken = new List<string>();
+        for (int i = 0; i < words.Length; i++)
+        {
+            spoken.Add(words[i]);
+            double seconds = 1.5 + i * 0.05;
+            ConversationUpdate english = tracker.Process(
+                SpokenLanguage.English,
+                Snap(SpokenLanguage.English, seconds, string.Join(" ", spoken)));
+            accepted.AddRange(english.Accepted);
+
+            ConversationUpdate spanish = tracker.Process(
+                SpokenLanguage.Spanish,
+                Snap(SpokenLanguage.Spanish, seconds, string.Empty));
+            accepted.AddRange(spanish.Accepted);
+        }
+
+        accepted.AddRange(tracker.Tick(At(9.1)).Accepted);
+
+        Assert.All(accepted, part => Assert.Equal(SpokenLanguage.English, part.Language));
+        Assert.Equal(
+            words,
+            accepted.SelectMany(part => part.Segment.Text.Split(
+                (char[]?)null,
+                StringSplitOptions.RemoveEmptyEntries)).ToArray());
+    }
 }
