@@ -18,7 +18,10 @@ On that page, click the file that ends in `.exe`. It is free. The steps are unde
 - Picks the language of each sentence for English, Spanish, Portuguese, French, German, Italian and
   Danish. For Chinese, Japanese and Korean you choose the speaker yourself.
 - Shows the translation while the sentence is still being spoken.
-- Original and translation together, with copy buttons. The original can be hidden.
+- Three views: **Both**, **Original only** and **Translation only**, with copy buttons. The app remembers
+  your choice.
+- **Original only** works as plain live captions: nothing is sent for translation, and no translation
+  service is needed.
 - A small "captions only" window that stays on top of other windows.
 - Settings show what the computer needs, with buttons to install it or to open the right page.
 
@@ -43,7 +46,8 @@ Enter.
      sandbox. If it cannot, it says so; see *If something does not work* below. Windows runs only one Live Captions at a time; the sandbox makes the second one possible.
 4. Choose the translation. **Use free Google Translation** sets up both directions with one click. For
    another service press **Other services…**, fill in **both** cards, one for each direction, press
-   **Test**, then **Save**.
+   **Test**, then **Save**. If you only want to read what is said, press **Captions without
+   translation**.
 5. Press **Go to the captions**, then **Start**.
 
 To update the app later, open **Settings** and press **Check for updates**.
@@ -77,7 +81,8 @@ business.
 
 Live Captions turns the sound into text on your computer. The text is then sent to the
 translation service that you choose. With an online service, the words of the conversation leave
-your computer. Check that this is allowed before you use it for confidential calls. API keys are
+your computer. Check that this is allowed before you use it for confidential calls. In the
+**Original only** view nothing is sent for translation. API keys are
 stored encrypted for your Windows user. The app looks for a new version on GitHub only when you press
 **Check for updates**.
 
