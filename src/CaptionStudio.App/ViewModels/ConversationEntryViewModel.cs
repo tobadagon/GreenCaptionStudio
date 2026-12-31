@@ -93,12 +93,23 @@ public sealed class ConversationEntryViewModel : ViewModelBase
     }
 
     /// <summary>True only while no sentence has a translation, error or preview
-    /// and there is no live translation.</summary>
+    /// and there is no live translation. Sentences that never get a translation
+    /// are not waiting.</summary>
     public bool IsWaiting
     {
         get => _isWaiting;
-        private set => SetProperty(ref _isWaiting, value);
+        private set
+        {
+            if (SetProperty(ref _isWaiting, value))
+            {
+                OnPropertyChanged(nameof(KeepOriginal));
+            }
+        }
     }
+
+    /// <summary>True when the original must remain visible even in translation-only view.</summary>
+    public bool KeepOriginal => IsWaiting
+        || (_sentences.Any(sentence => sentence.Untranslated) && Translation is null);
 
     /// <summary>True when at least one finished sentence belongs to this block.</summary>
     public bool HasSentences
@@ -184,6 +195,16 @@ public sealed class ConversationEntryViewModel : ViewModelBase
         UpdateSentenceState();
     }
 
+    /// <summary>Marks one sentence as never receiving a translation.</summary>
+    public void SetUntranslated(int sentence = 0)
+    {
+        _sentences[sentence].Untranslated = true;
+        _sentences[sentence].Preview = null;
+        _sentences[sentence].Translation = null;
+        _sentences[sentence].Error = null;
+        UpdateSentenceState();
+    }
+
     private void UpdateSentenceState()
     {
         bool hasTranslation = false;
@@ -201,19 +222,22 @@ public sealed class ConversationEntryViewModel : ViewModelBase
                 continue;
             }
 
-            parts.Add(sentence.Translation ?? (hasPreview ? sentence.Preview! : "…"));
+            parts.Add(sentence.Untranslated
+                ? sentence.Original
+                : sentence.Translation ?? (hasPreview ? sentence.Preview! : "…"));
         }
 
         Translation = hasTranslation ? string.Join(" ", parts) : null;
         Error = newestError;
         HasSentences = _sentences.Count > 0;
         UpdateWaiting();
+        OnPropertyChanged(nameof(KeepOriginal));
     }
 
     private void UpdateWaiting()
     {
         bool allWaiting = _sentences.All(sentence =>
-            sentence.Translation is null && sentence.Error is null &&
+            !sentence.Untranslated && sentence.Translation is null && sentence.Error is null &&
             string.IsNullOrEmpty(sentence.Preview));
         IsWaiting = allWaiting && LiveTranslation.Length == 0;
     }
@@ -233,5 +257,7 @@ public sealed class ConversationEntryViewModel : ViewModelBase
         public string? Translation { get; set; }
 
         public string? Error { get; set; }
+
+        public bool Untranslated { get; set; }
     }
 }

@@ -183,6 +183,76 @@ public class ConversationViewModelTests
         Assert.False(entry.IsWaiting);
     }
 
+    [Fact]
+    public void Entry_SetUntranslated_ClearsTranslationErrorAndPreviewAndStopsWaiting()
+    {
+        var entry = new ConversationEntryViewModel(SpokenLanguage.English, "one", CompletedAtUtc);
+        entry.AppendSentence("two");
+        entry.AppendSentence("three", "preview");
+        entry.SetTranslation("uno", 0);
+        entry.SetError("boom", 1);
+
+        entry.SetUntranslated(0);
+        entry.SetUntranslated(1);
+        entry.SetUntranslated(2);
+
+        Assert.Equal("one two three", entry.Original);
+        Assert.Null(entry.Translation);
+        Assert.Null(entry.Error);
+        Assert.False(entry.IsWaiting);
+        Assert.True(entry.KeepOriginal);
+    }
+
+    [Fact]
+    public void Entry_MixedBlock_KeepsUntranslatedOriginalAtItsPlace()
+    {
+        var entry = new ConversationEntryViewModel(SpokenLanguage.English, "one", CompletedAtUtc);
+        entry.AppendSentence("two");
+        entry.AppendSentence("three");
+        entry.SetTranslation("uno", 0);
+        entry.SetTranslation("tres", 2);
+
+        entry.SetUntranslated(1);
+
+        Assert.Equal("uno two tres", entry.Translation);
+        Assert.Null(entry.Error);
+        Assert.False(entry.IsWaiting);
+        Assert.False(entry.KeepOriginal);
+    }
+
+    [Fact]
+    public void Entry_UntranslatedBlockWithLiveTranslation_KeepsOriginal()
+    {
+        var entry = new ConversationEntryViewModel(SpokenLanguage.English, "one", CompletedAtUtc);
+        entry.SetUntranslated();
+
+        entry.SetLive("next", "live translation");
+
+        Assert.Null(entry.Translation);
+        Assert.False(entry.IsWaiting);
+        Assert.True(entry.KeepOriginal);
+        Assert.Equal("live translation", entry.LiveTranslation);
+    }
+
+    [Fact]
+    public void Entry_KeepOriginal_TracksWaitingAndNotifies()
+    {
+        var entry = new ConversationEntryViewModel(SpokenLanguage.English, "one", CompletedAtUtc);
+        var changed = new List<string?>();
+        entry.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        Assert.True(entry.KeepOriginal);
+        entry.SetTranslation("uno");
+
+        Assert.False(entry.KeepOriginal);
+        Assert.Contains(nameof(ConversationEntryViewModel.KeepOriginal), changed);
+
+        entry.SetUntranslated();
+
+        Assert.True(entry.KeepOriginal);
+        Assert.Contains(nameof(ConversationEntryViewModel.KeepOriginal), changed);
+    }
+
     // ---- ConversationViewModel: the initial state ----
 
     [Fact]
@@ -680,8 +750,10 @@ public class ConversationViewModelTests
 
         Assert.Equal(16, vm.TextSize);
         Assert.Equal(20, vm.TranslationTextSize);
+        Assert.Equal(16, vm.OriginalTextSize);
         Assert.Contains(nameof(ConversationViewModel.TextSize), changed);
         Assert.Contains(nameof(ConversationViewModel.TranslationTextSize), changed);
+        Assert.Contains(nameof(ConversationViewModel.OriginalTextSize), changed);
     }
 
     // ---- ConversationViewModel: following ----
@@ -1223,53 +1295,126 @@ public class ConversationViewModelTests
         Assert.Contains(nameof(ConversationViewModel.HasContent), changed);
     }
 
-    // ---- ConversationViewModel: hiding the original ----
+    // ---- ConversationViewModel: caption view ----
 
     [Fact]
-    public void ViewModel_New_ShowsTheOriginalByDefault()
+    public void ViewModel_New_UsesBothView()
     {
         var vm = new ConversationViewModel(new FakeClipboard());
 
+        Assert.Equal(CaptionView.Both, vm.View);
         Assert.True(vm.ShowOriginal);
-        Assert.Equal("Hide original", vm.ToggleOriginalText);
-        Assert.True(vm.ToggleOriginalCommand.CanExecute(null));
+        Assert.True(vm.ShowTranslation);
+        Assert.Equal(vm.TextSize, vm.OriginalTextSize);
+        Assert.True(vm.IsBothView);
+        Assert.False(vm.IsOriginalOnlyView);
+        Assert.False(vm.IsTranslationOnlyView);
     }
 
     [Fact]
-    public void ToggleOriginalCommand_FlipsShowOriginalAndTextAndNotifies()
+    public void View_ChangesVisibilitySizeAndNotifies()
     {
         var vm = new ConversationViewModel(new FakeClipboard());
+        vm.LargerTextCommand.Execute(null);
         var changed = new List<string?>();
         vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
 
-        vm.ToggleOriginalCommand.Execute(null);
+        vm.View = CaptionView.OriginalOnly;
+
+        Assert.Equal(CaptionView.OriginalOnly, vm.View);
+        Assert.True(vm.ShowOriginal);
+        Assert.False(vm.ShowTranslation);
+        Assert.Equal(vm.TranslationTextSize, vm.OriginalTextSize);
+        Assert.False(vm.IsBothView);
+        Assert.True(vm.IsOriginalOnlyView);
+        Assert.False(vm.IsTranslationOnlyView);
+        Assert.Contains(nameof(ConversationViewModel.View), changed);
+        Assert.Contains(nameof(ConversationViewModel.ShowOriginal), changed);
+        Assert.Contains(nameof(ConversationViewModel.ShowTranslation), changed);
+        Assert.Contains(nameof(ConversationViewModel.OriginalTextSize), changed);
+        Assert.Contains(nameof(ConversationViewModel.IsBothView), changed);
+        Assert.Contains(nameof(ConversationViewModel.IsOriginalOnlyView), changed);
+        Assert.Contains(nameof(ConversationViewModel.IsTranslationOnlyView), changed);
+
+        vm.View = CaptionView.TranslationOnly;
 
         Assert.False(vm.ShowOriginal);
-        Assert.Equal("Show original", vm.ToggleOriginalText);
-        Assert.Contains(nameof(ConversationViewModel.ShowOriginal), changed);
-        Assert.Contains(nameof(ConversationViewModel.ToggleOriginalText), changed);
-        Assert.True(vm.ToggleOriginalCommand.CanExecute(null));
+        Assert.True(vm.ShowTranslation);
+        Assert.Equal(vm.TextSize, vm.OriginalTextSize);
+        Assert.True(vm.IsTranslationOnlyView);
 
-        vm.ToggleOriginalCommand.Execute(null);
+        vm.View = CaptionView.Both;
 
         Assert.True(vm.ShowOriginal);
-        Assert.Equal("Hide original", vm.ToggleOriginalText);
-        Assert.Contains(nameof(ConversationViewModel.ShowOriginal), changed);
-        Assert.Contains(nameof(ConversationViewModel.ToggleOriginalText), changed);
-        Assert.True(vm.ToggleOriginalCommand.CanExecute(null));
+        Assert.True(vm.ShowTranslation);
+        Assert.True(vm.IsBothView);
     }
 
     [Fact]
-    public void Clear_KeepsShowOriginal()
+    public void ViewChoiceBools_SelectViewAndIgnoreFalse()
     {
         var vm = new ConversationViewModel(new FakeClipboard());
+
+        vm.IsOriginalOnlyView = true;
+        Assert.Equal(CaptionView.OriginalOnly, vm.View);
+        vm.IsOriginalOnlyView = false;
+        Assert.Equal(CaptionView.OriginalOnly, vm.View);
+
+        vm.IsTranslationOnlyView = true;
+        Assert.Equal(CaptionView.TranslationOnly, vm.View);
+        vm.IsTranslationOnlyView = false;
+        Assert.Equal(CaptionView.TranslationOnly, vm.View);
+
+        vm.IsBothView = true;
+        Assert.Equal(CaptionView.Both, vm.View);
+        vm.IsBothView = false;
+        Assert.Equal(CaptionView.Both, vm.View);
+    }
+
+    [Fact]
+    public void View_UndefinedValue_IsTreatedAsBoth()
+    {
+        var vm = new ConversationViewModel(new FakeClipboard());
+        vm.View = CaptionView.OriginalOnly;
+
+        vm.View = (CaptionView)999;
+
+        Assert.Equal(CaptionView.Both, vm.View);
+        Assert.True(vm.ShowOriginal);
+        Assert.True(vm.ShowTranslation);
+        Assert.Equal(vm.TextSize, vm.OriginalTextSize);
+        Assert.True(vm.IsBothView);
+        Assert.False(vm.IsOriginalOnlyView);
+        Assert.False(vm.IsTranslationOnlyView);
+    }
+
+    [Fact]
+    public void CopyAll_OriginalOnly_LeavesOutTranslations()
+    {
+        var clipboard = new FakeClipboard();
+        var vm = new ConversationViewModel(clipboard);
+        vm.View = CaptionView.OriginalOnly;
+        var entry = vm.Add(SpokenLanguage.English, "one", CompletedAtUtc);
+        entry.SetTranslation("uno");
+
+        vm.CopyAllCommand.Execute(null);
+
+        string timeText = CompletedAtUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        Assert.Equal([$"[{timeText}] English: one"], clipboard.Written);
+    }
+
+    [Fact]
+    public void Clear_KeepsView()
+    {
+        var vm = new ConversationViewModel(new FakeClipboard());
+        vm.View = CaptionView.OriginalOnly;
         vm.Add(SpokenLanguage.English, "hi", CompletedAtUtc);
-        vm.ToggleOriginalCommand.Execute(null);
 
         vm.ClearCommand.Execute(null);
 
-        Assert.False(vm.ShowOriginal);
-        Assert.Equal("Show original", vm.ToggleOriginalText);
+        Assert.Equal(CaptionView.OriginalOnly, vm.View);
+        Assert.True(vm.ShowOriginal);
+        Assert.False(vm.ShowTranslation);
     }
 
     private sealed class FakeTimeProvider : TimeProvider

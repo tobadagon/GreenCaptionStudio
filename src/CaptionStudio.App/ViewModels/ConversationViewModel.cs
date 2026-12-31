@@ -43,7 +43,6 @@ public sealed class ConversationViewModel : ViewModelBase
     private readonly RelayCommand _smallerTextCommand;
     private readonly RelayCommand _jumpToNewestCommand;
     private readonly RelayCommand _clearCommand;
-    private readonly RelayCommand _toggleOriginalCommand;
     private readonly RelayCommand _copyOriginalCommand;
     private readonly RelayCommand _copyTranslationCommand;
     private readonly RelayCommand _copyAllCommand;
@@ -57,9 +56,9 @@ public sealed class ConversationViewModel : ViewModelBase
     private SpokenLanguage? _pendingLanguage;
     private string _pendingTranslation = string.Empty;
     private double _textSize = MinTextSize;
+    private CaptionView _view = CaptionView.Both;
     private bool _isFollowing = true;
     private bool _hasContent;
-    private bool _showOriginal = true;
     private string _copyMessage = string.Empty;
     private string _firstLanguageName = "English";
     private string _secondLanguageName = "Spanish";
@@ -80,8 +79,6 @@ public sealed class ConversationViewModel : ViewModelBase
         JumpToNewestCommand = _jumpToNewestCommand;
         _clearCommand = new RelayCommand(Clear, () => HasContent);
         ClearCommand = _clearCommand;
-        _toggleOriginalCommand = new RelayCommand(ToggleOriginal);
-        ToggleOriginalCommand = _toggleOriginalCommand;
         _copyOriginalCommand = new RelayCommand(CopyOriginal, CanCopyEntry);
         CopyOriginalCommand = _copyOriginalCommand;
         _copyTranslationCommand = new RelayCommand(CopyTranslation, CanCopyTranslation);
@@ -144,12 +141,94 @@ public sealed class ConversationViewModel : ViewModelBase
             if (SetProperty(ref _textSize, value))
             {
                 OnPropertyChanged(nameof(TranslationTextSize));
+                OnPropertyChanged(nameof(OriginalTextSize));
             }
         }
     }
 
     /// <summary>The translation text size: <see cref="TextSize"/> plus 4.</summary>
     public double TranslationTextSize => _textSize + TranslationSizeOffset;
+
+    /// <summary>The parts of the conversation shown by the Live Session view.</summary>
+    public CaptionView View
+    {
+        get => _view;
+        set
+        {
+            value = value switch
+            {
+                CaptionView.OriginalOnly => CaptionView.OriginalOnly,
+                CaptionView.TranslationOnly => CaptionView.TranslationOnly,
+                _ => CaptionView.Both,
+            };
+            if (SetProperty(ref _view, value))
+            {
+                OnPropertyChanged(nameof(ShowOriginal));
+                OnPropertyChanged(nameof(ShowTranslation));
+                OnPropertyChanged(nameof(OriginalTextSize));
+                OnPropertyChanged(nameof(IsBothView));
+                OnPropertyChanged(nameof(IsOriginalOnlyView));
+                OnPropertyChanged(nameof(IsTranslationOnlyView));
+            }
+        }
+    }
+
+    /// <summary>Whether original sentences are shown.</summary>
+    public bool ShowOriginal => EffectiveView != CaptionView.TranslationOnly;
+
+    /// <summary>Whether translations are shown and requested from the session.</summary>
+    public bool ShowTranslation => EffectiveView != CaptionView.OriginalOnly;
+
+    /// <summary>The text size used for the original sentence display.</summary>
+    public double OriginalTextSize => EffectiveView == CaptionView.OriginalOnly
+        ? TranslationTextSize
+        : TextSize;
+
+    /// <summary>Whether both original sentences and translations are shown.</summary>
+    public bool IsBothView
+    {
+        get => EffectiveView == CaptionView.Both;
+        set
+        {
+            if (value)
+            {
+                View = CaptionView.Both;
+            }
+        }
+    }
+
+    /// <summary>Whether only original sentences are shown.</summary>
+    public bool IsOriginalOnlyView
+    {
+        get => EffectiveView == CaptionView.OriginalOnly;
+        set
+        {
+            if (value)
+            {
+                View = CaptionView.OriginalOnly;
+            }
+        }
+    }
+
+    /// <summary>Whether only translations are shown.</summary>
+    public bool IsTranslationOnlyView
+    {
+        get => EffectiveView == CaptionView.TranslationOnly;
+        set
+        {
+            if (value)
+            {
+                View = CaptionView.TranslationOnly;
+            }
+        }
+    }
+
+    private CaptionView EffectiveView => View switch
+    {
+        CaptionView.OriginalOnly => CaptionView.OriginalOnly,
+        CaptionView.TranslationOnly => CaptionView.TranslationOnly,
+        _ => CaptionView.Both,
+    };
 
     /// <summary>
     /// True while the view follows new text (keeps the newest sentence in
@@ -167,32 +246,6 @@ public sealed class ConversationViewModel : ViewModelBase
             }
         }
     }
-
-    /// <summary>
-    /// True while the original sentences are shown next to their translations;
-    /// false shows only the translations. <see cref="ToggleOriginalCommand"/>
-    /// flips it. The view keeps the original of an entry visible whenever that
-    /// entry has no translation yet (waiting or failed), so this flag alone
-    /// never hides words that have not been translated.
-    /// </summary>
-    public bool ShowOriginal
-    {
-        get => _showOriginal;
-        private set
-        {
-            if (SetProperty(ref _showOriginal, value))
-            {
-                OnPropertyChanged(nameof(ToggleOriginalText));
-            }
-        }
-    }
-
-    /// <summary>
-    /// The toggle button label: "Hide original" while the originals are shown,
-    /// "Show original" while they are hidden. Notifies with
-    /// <see cref="ShowOriginal"/>.
-    /// </summary>
-    public string ToggleOriginalText => ShowOriginal ? "Hide original" : "Show original";
 
     /// <summary>
     /// Feedback for the last copy click: "Copied." when the clipboard took the
@@ -217,9 +270,6 @@ public sealed class ConversationViewModel : ViewModelBase
 
     /// <summary>Removes every sentence and the pending text; enabled only while there is content.</summary>
     public ICommand ClearCommand { get; }
-
-    /// <summary>Shows or hides the original sentences; always enabled.</summary>
-    public ICommand ToggleOriginalCommand { get; }
 
     /// <summary>
     /// Copies one sentence's original text. The parameter must be a
@@ -478,11 +528,6 @@ public sealed class ConversationViewModel : ViewModelBase
         _smallerTextCommand.RaiseCanExecuteChanged();
     }
 
-    private void ToggleOriginal()
-    {
-        ShowOriginal = !ShowOriginal;
-    }
-
     private void Clear()
     {
         foreach (ConversationEntryViewModel entry in _entries)
@@ -570,7 +615,8 @@ public sealed class ConversationViewModel : ViewModelBase
 
         // One block per finished sentence group, oldest first:
         // "[HH:mm:ss] Language: original" plus the translation on its own line
-        // when there is one. Live-only blocks and all live text are excluded.
+        // when there is one and translations are shown. Live-only blocks and
+        // all live text are excluded.
         var blocks = new List<string>(_entries.Count);
         foreach (var entry in _entries)
         {
@@ -584,7 +630,7 @@ public sealed class ConversationViewModel : ViewModelBase
                 .Append(entry.LanguageLabel).Append(": ")
                 .Append(entry.Original)
                 .ToString();
-            if (entry.Translation is not null)
+            if (ShowTranslation && entry.Translation is not null)
             {
                 block += Environment.NewLine + entry.Translation;
             }

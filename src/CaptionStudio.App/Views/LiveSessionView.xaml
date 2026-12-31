@@ -70,8 +70,10 @@
         <!-- Conversation entry: a 4 px language bar on the left, then a small
              muted language/time line, the original sentence, its translation
              (larger and semibold), the error that replaced the translation or
-             "Translating…" while neither has arrived. All text wraps. The
-             label names the language, so the bar colour is never alone. -->
+             "Translating…" while neither has arrived. Original-only view hides
+             all translation-related text. KeepOriginal preserves originals
+             when no translation is available. All text wraps. The label names
+             the language, so the bar colour is never alone. -->
         <DataTemplate x:Key="ConversationEntryTemplate">
             <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
@@ -125,17 +127,22 @@
                                         <DataTrigger Binding="{Binding Translation}" Value="{x:Null}">
                                             <Setter Property="Visibility" Value="Collapsed" />
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding DataContext.Conversation.ShowTranslation,
+                                                      RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                     Value="False">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </Button.Style>
                         </Button>
                     </StackPanel>
 
-                    <!-- The original stays visible while ShowOriginal is on, and
-                         also while the entry has no translation yet (waiting or
-                         failed), so no words are ever lost. -->
+                    <!-- The original stays visible while ShowOriginal is on.
+                         KeepOriginal and the error rule keep words visible when
+                         no translation is available, so no words are lost. -->
                     <TextBlock TextWrapping="Wrap"
-                               FontSize="{Binding DataContext.Conversation.TextSize,
+                               FontSize="{Binding DataContext.Conversation.OriginalTextSize,
                                          RelativeSource={RelativeSource AncestorType=UserControl}}">
                         <Run Text="{Binding Original, Mode=OneWay}"/><Run Text="{Binding LiveTextPart, Mode=OneWay}"
                                                                            FontStyle="Italic"
@@ -148,7 +155,7 @@
                                             <Condition Binding="{Binding DataContext.Conversation.ShowOriginal,
                                                          RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                        Value="False" />
-                                            <Condition Binding="{Binding IsWaiting}" Value="False" />
+                                            <Condition Binding="{Binding KeepOriginal}" Value="False" />
                                             <Condition Binding="{Binding Error}" Value="{x:Null}" />
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Collapsed" />
@@ -174,6 +181,11 @@
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Collapsed" />
                                     </MultiDataTrigger>
+                                    <DataTrigger Binding="{Binding DataContext.Conversation.ShowTranslation,
+                                                                  RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                 Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </TextBlock.Style>
@@ -191,6 +203,11 @@
                                     <DataTrigger Binding="{Binding Error}" Value="{x:Null}">
                                         <Setter Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding DataContext.Conversation.ShowTranslation,
+                                                                  RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                 Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </TextBlock.Style>
@@ -203,6 +220,11 @@
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsWaiting}" Value="True">
                                         <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding DataContext.Conversation.ShowTranslation,
+                                                                  RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                 Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -356,11 +378,26 @@
                     </Style>
                 </TextBlock.Style>
             </TextBlock>
-            <Button Content="{Binding Conversation.ToggleOriginalText}"
-                    Command="{Binding Conversation.ToggleOriginalCommand}"
-                    MinWidth="116"
-                    Padding="12,4"
-                    Margin="0,4,8,4" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,8,4">
+                <RadioButton Content="Both"
+                             GroupName="CaptionView"
+                             IsChecked="{Binding Conversation.IsBothView, Mode=TwoWay}"
+                             ToolTip="Show the original sentences and their translations."
+                             AutomationProperties.Name="Both"
+                             Style="{StaticResource LanguageRadioButton}" />
+                <RadioButton Content="Original only"
+                             GroupName="CaptionView"
+                             IsChecked="{Binding Conversation.IsOriginalOnlyView, Mode=TwoWay}"
+                             ToolTip="Show only what was said. Nothing is sent for translation."
+                             AutomationProperties.Name="Original only"
+                             Style="{StaticResource LanguageRadioButton}" />
+                <RadioButton Content="Translation only"
+                             GroupName="CaptionView"
+                             IsChecked="{Binding Conversation.IsTranslationOnlyView, Mode=TwoWay}"
+                             ToolTip="Show only the translations, keeping untranslated originals visible."
+                             AutomationProperties.Name="Translation only"
+                             Style="{StaticResource LanguageRadioButton}" />
+            </StackPanel>
             <Button Content="A-"
                     AutomationProperties.Name="Smaller text"
                     Command="{Binding Conversation.SmallerTextCommand}"

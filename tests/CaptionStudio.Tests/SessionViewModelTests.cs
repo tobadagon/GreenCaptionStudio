@@ -608,6 +608,66 @@ public class SessionViewModelTests
     }
 
     [Fact]
+    public async Task ViewChoice_IsAppliedBeforeSessionStart()
+    {
+        var (vm, conversation, session, post) = CreateQueued();
+        conversation.View = CaptionView.OriginalOnly;
+        bool? translationEnabledAtStart = null;
+        session.StartHandler = () =>
+        {
+            translationEnabledAtStart = session.TranslationEnabled;
+            return Task.CompletedTask;
+        };
+
+        await StartAndDrain(vm, post);
+
+        Assert.NotNull(translationEnabledAtStart);
+        Assert.False(translationEnabledAtStart.Value);
+    }
+
+    [Fact]
+    public async Task ViewChoice_UpdatesTheCurrentSessionImmediately()
+    {
+        var (vm, conversation, session, post) = CreateQueued();
+        await StartAndDrain(vm, post);
+        Assert.True(session.TranslationEnabled);
+
+        conversation.View = CaptionView.TranslationOnly;
+        Assert.True(session.TranslationEnabled);
+        conversation.View = CaptionView.Both;
+        Assert.True(session.TranslationEnabled);
+
+        conversation.View = CaptionView.OriginalOnly;
+        Assert.False(session.TranslationEnabled);
+        conversation.View = CaptionView.TranslationOnly;
+        Assert.True(session.TranslationEnabled);
+    }
+
+    [Fact]
+    public async Task Stop_UntranslatedSentenceGetsNoErrorButWaitingSentenceDoes()
+    {
+        var (vm, conversation, session, post) = CreateQueued();
+        await StartAndDrain(vm, post);
+        var untranslated = Segment("original");
+        var waiting = Segment("waiting");
+
+        session.Accept(untranslated, SpokenLanguage.English, willTranslate: false);
+        session.Accept(waiting, SpokenLanguage.Spanish);
+        post.Drain();
+
+        Assert.Equal(2, conversation.Entries.Count);
+        await vm.StopAsync();
+        post.Drain();
+
+        Assert.Null(conversation.Entries[0].Translation);
+        Assert.Null(conversation.Entries[0].Error);
+        Assert.False(conversation.Entries[0].IsWaiting);
+        Assert.True(conversation.Entries[0].KeepOriginal);
+        Assert.Equal("Stopped before the translation arrived.", conversation.Entries[1].Error);
+        Assert.False(conversation.Entries[1].IsWaiting);
+    }
+
+    [Fact]
     public async Task Translations_ArriveOutOfOrderWithinAJoinedBlock()
     {
         var (vm, conversation, session, post) = CreateQueued();
@@ -767,8 +827,11 @@ public class SessionViewModelTests
             return DisposeHandler?.Invoke() ?? ValueTask.CompletedTask;
         }
 
-        public void Accept(CaptionSegment segment, SpokenLanguage language = SpokenLanguage.English) =>
-            SentenceAccepted?.Invoke(this, new AcceptedSentence(segment, language));
+        public void Accept(
+            CaptionSegment segment,
+            SpokenLanguage language = SpokenLanguage.English,
+            bool willTranslate = true) =>
+            SentenceAccepted?.Invoke(this, new AcceptedSentence(segment, language, willTranslate));
 
         public void Translate(CaptionSegment source, string? translation, string? error) =>
             SentenceTranslated?.Invoke(this, new TranslatedSegment(source, translation, error));

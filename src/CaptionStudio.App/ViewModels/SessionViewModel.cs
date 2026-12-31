@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows.Input;
 using CaptionStudio.App.Commands;
 using CaptionStudio.App.Models;
@@ -43,6 +44,7 @@ public sealed class SessionViewModel : ViewModelBase
         _createSession = createSession;
         _post = post;
         _message = createSession is null ? unavailableReason : string.Empty;
+        _conversation.PropertyChanged += OnConversationPropertyChanged;
 
         _startCommand = new RelayCommand(() => _ = StartAsync(), CanStart);
         _stopCommand = new RelayCommand(() => _ = StopAsync(), CanStop);
@@ -204,6 +206,7 @@ public sealed class SessionViewModel : ViewModelBase
             context = new SessionContext(this, session);
             _current = context;
             session.Mode = Mode;
+            session.TranslationEnabled = _conversation.ShowTranslation;
             await session.SetEngineHiddenAsync(AreEngineWindowsHidden).ConfigureAwait(false);
             Subscribe(context);
             _conversation.StartNewBlock();
@@ -410,7 +413,14 @@ public sealed class SessionViewModel : ViewModelBase
             (ConversationEntryViewModel entry, int sentence) = _conversation.AddSentence(
                 accepted.Language, segment.Text, segment.CompletedAtUtc);
 
-            context.Waiting.Add(segment, (entry, sentence));
+            if (accepted.WillTranslate)
+            {
+                context.Waiting.Add(segment, (entry, sentence));
+            }
+            else
+            {
+                entry.SetUntranslated(sentence);
+            }
         });
     }
 
@@ -509,6 +519,15 @@ public sealed class SessionViewModel : ViewModelBase
             State = ServiceState.Stopping;
             _ = CleanupAsync(context, message);
         });
+    }
+
+    private void OnConversationPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ConversationViewModel.View)
+            && _current is { } context)
+        {
+            context.Session.TranslationEnabled = _conversation.ShowTranslation;
+        }
     }
 
     private bool CanPostEvent(SessionContext context) =>
