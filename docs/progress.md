@@ -20,9 +20,21 @@ Branch `local-model-trial`, based on version 0.3.3. Local only, not pushed.
 
 - Live previews wait for the first preload, like finished sentences (`1566780`).
 
-All 1,197 non-RealSystem tests pass.
+- View choice (asked for by a user): Both, Original only, Translation only.
+  Original only sends nothing for translation, loads no model and starts
+  without a translation service. The choice is saved (`47003d8`, `894b82e` and
+  the commit after it).
+
+All 1,234 non-RealSystem tests pass.
 
 ## Next
+- View choice, step 3: offer captions without translation on the Get started
+  page, and explain the three views in the README.
+- Look at the new buttons on screen; only their behaviour has been tested.
+- Build test copy 5. Test copy 4 (`8704fa5`) does not have the view choice.
+- Long speech without a full stop or pause is never split, and every preview
+  sends all of it again. Reproduce first, then limit the length.
+- Tip next to the language choice: pick the variant that fits the accent.
 - Compare GPU use on the desktop with the fourth test copy.
 
 ## Open questions
